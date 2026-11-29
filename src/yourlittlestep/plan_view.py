@@ -15,6 +15,7 @@ GRID = QColor("#24272e")
 PTS = QColor(150, 156, 168, 140)
 CAM = QColor("#e5e7eb")
 CAM_SEL = QColor("#3b82f6")
+CAM_APPROX = QColor("#f59e0b")
 TXT = QColor("#9ca3af")
 
 
@@ -26,6 +27,7 @@ class PlanView(QWidget):
         self.setMinimumSize(200, 160)
         self.setMouseTracking(True)
         self.cams: dict[str, tuple[np.ndarray, np.ndarray, str]] = {}  # id → (xy, heading, etykieta)
+        self.approx: set[str] = set()
         self.points = np.zeros((0, 2), np.float32)
         self.selected: str | None = None
         self.view_yaw: float | None = None  # bieżący yaw viewera (°) dla wybranej sceny
@@ -37,6 +39,7 @@ class PlanView(QWidget):
     # --- dane ---
     def set_data(self, scenes, points_xyz: np.ndarray | None) -> None:
         self.cams = {}
+        self.approx = {s.id for s in scenes if s.pose and s.pose.get("confidence") == "przybliżona"}
         for s in scenes:
             if s.pose:
                 R = np.array(s.pose["rotation"])
@@ -124,8 +127,12 @@ class PlanView(QWidget):
             sel = sid == self.selected
             if sel:
                 self._draw_fov(p, q, head)
-            p.setPen(QPen(BG, 2))
-            p.setBrush(CAM_SEL if sel else CAM)
+            if sid in self.approx and not sel:
+                p.setPen(QPen(CAM_APPROX, 2))
+                p.setBrush(BG)
+            else:
+                p.setPen(QPen(BG, 2))
+                p.setBrush(CAM_SEL if sel else CAM)
             rad = 6.5 if sel else (5.5 if sid == self._hover else 4.5)
             p.drawEllipse(q, rad, rad)
             p.setPen(CAM_SEL if sel else TXT)

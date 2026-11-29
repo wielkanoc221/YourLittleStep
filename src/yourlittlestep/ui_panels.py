@@ -28,7 +28,14 @@ from yourlittlestep.project import EquipmentProfile, OpEntry, Scene
 def scene_label(s: Scene, has_reconstruction: bool = False) -> str:
     t = s.captured_at[11:16] if s.captured_at else "--:--"
     warn = " ⚠" if s.warnings else ""
-    pos = ("\n✓ pozycja" if s.pose else "\n⚠ brak pozycji") if has_reconstruction else ""
+    if not has_reconstruction:
+        pos = ""
+    elif not s.pose:
+        pos = "\n⚠ brak pozycji"
+    elif s.pose.get("confidence") == "przybliżona":
+        pos = "\n≈ pozycja przybliżona"
+    else:
+        pos = "\n✓ pozycja"
     return f"{s.name}{warn}\n{t} · piętro {s.floor}{pos}"
 
 
@@ -183,6 +190,8 @@ class ScenePanel(QWidget):
         if s.pose:
             x, y, z = s.pose["position"]
             t += f"<br>pozycja: x {x:.2f} m, y {y:.2f} m, wys. {z:.2f} m"
+            if s.pose.get("source"):
+                t += f"<br><small>{s.pose.get('confidence', '')}: {s.pose['source']}</small>"
         warn = "<br><b>⚠ " + "<br>⚠ ".join(s.warnings) + "</b>" if s.warnings else ""
         self.info.setText(f"{s.width}×{s.height} · {t}<br><small>{s.file}</small>{warn}")
         self.info.setToolTip(s.file)

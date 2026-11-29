@@ -75,3 +75,38 @@ def test_outlier_height_rejected():
           "heights_m": [1.29, 1.30, 1.28, 2759.0, 1.31], "tilt_deg": [0.1] * 5}
     assert _reject_outliers(pp) == ["s3"]
     assert "s3" not in pp["poses"] and len(pp["heights_m"]) == 4 and max(pp["heights_m"]) < 1.4
+
+
+def test_solve_center_known_rotation_with_outliers():
+    from yourlittlestep.sfm import solve_center_known_rotation
+
+    rng = np.random.default_rng(3)
+    C = np.array([1.0, -2.0, 1.29])
+    P = rng.uniform(-4, 4, (200, 3))
+    rays = P - C
+    rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+    rays[:40] = rng.normal(size=(40, 3))  # 20% błędnych dopasowań
+    rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+    r = solve_center_known_rotation(P, rays)
+    assert np.linalg.norm(r["position"] - C) < 1e-6 and r["inliers"] >= 160
+
+
+def test_relocalize_translation_from_floor():
+    """Para kamer na wys. 1.29 m, punkty podłogi i mebli → poprawna długość baseline."""
+    from yourlittlestep.sfm import relocalize_translation
+
+    rng = np.random.default_rng(5)
+    Rn, Rx = R_wp(10.0), R_wp(-40.0)
+    Cn, Cx = np.array([0.0, 0, 1.29]), np.array([0.7, 0.5, 1.29])
+    floor = np.column_stack([rng.uniform(-2, 2, 150), rng.uniform(-2, 2, 150), np.zeros(150)])
+    table = np.column_stack([rng.uniform(1, 2, 150), rng.uniform(-1, 0, 150), np.full(150, 0.75)])  # gęstszy poziom wyżej
+    P = np.vstack([floor, table])
+
+    def cam_rays(R, C):
+        v = P - C
+        v /= np.linalg.norm(v, axis=1, keepdims=True)
+        return v @ (R @ CAM_FROM_PANO.T)  # świat → kamera COLMAP
+
+    r = relocalize_translation(Rn, Cn, Rx, cam_rays(Rn, Cn), cam_rays(Rx, Cx))
+    assert "error" not in r, r
+    assert np.linalg.norm(r["position"] - Cx) < 0.03, r["position"]

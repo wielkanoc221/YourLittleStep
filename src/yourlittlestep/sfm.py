@@ -195,11 +195,228 @@ def _reject_outliers(pp: dict) -> list[str]:
     med = float(np.median(h))
     bad = [i for i, z in zip(ids, h) if abs(z - med) > HEIGHT_TOL_M]
     keep = [k for k, i in enumerate(ids) if i not in bad]
+    pp.setdefault("rejected", {})
     for i in bad:
-        del pp["poses"][i]
+        pp["rejected"][i] = pp["poses"].pop(i)
     pp["heights_m"] = [pp["heights_m"][k] for k in keep]
     pp["tilt_deg"] = [pp["tilt_deg"][k] for k in keep]
     return bad
+
+
+def relocalize_translation(R_n: np.ndarray, C_n: np.ndarray, R_x: np.ndarray, rays_n: np.ndarray,
+                           rays_x: np.ndarray, rng=None) -> dict:
+    """Pozycja kamery X z jednego sąsiada N przy znanych orientacjach (świat ← panorama) i znanej
+    wysokości N nad podłogą (C_n[2]). Kierunek baseline: RANSAC na koplanarności promieni;
+    długość: podłoga z triangulacji (jednostkowa baseline) ma wypaść na z=0.
+    rays_*: promienie w ramkach kamer COLMAP (N×3)."""
+    from yourlittlestep.geometry import CAM_FROM_PANO
+
+    rng = rng or np.random.default_rng(0)
+    a = rays_n @ (R_n @ CAM_FROM_PANO.T).T  # promienie w świecie
+    b = rays_x @ (R_x @ CAM_FROM_PANO.T).T
+    n = np.cross(a, b)
+    nn = np.linalg.norm(n, axis=1)
+    ok = nn > 1e-3
+    a, b, n = a[ok], b[ok], n[ok] / nn[ok, None]
+    if len(n) < 30:
+        return {"error": "za mało dopasowań"}
+    best_t, best_in = None, None
+    for _ in range(400):
+        i, j = rng.choice(len(n), 2, replace=False)
+        t = np.cross(n[i], n[j])
+        if np.linalg.norm(t) < 1e-6:
+            continue
+        t /= np.linalg.norm(t)
+        inl = np.abs(n @ t) < 0.01
+        if best_in is None or inl.sum() > best_in.sum():
+            best_t, best_in = t, inl
+    if best_in is None or best_in.sum() < 30:
+        return {"error": "brak spójnego kierunku przesunięcia"}
+    t = np.linalg.svd(n[best_in])[2][-1]  # dopracowanie na inlierach
+    A, B = a, b  # do triangulacji wszystkie dopasowania; filtr niżej: błąd kątowy w obu kamerach
+
+    def tri(tv):
+        # d1·a − d2·b = t (środek N = 0, środek X = t)
+        M = np.stack([A, -B], axis=2)  # K×3×2
+        d = np.array([np.linalg.lstsq(M[k], tv, rcond=None)[0] for k in range(len(M))])
+        return d
+
+    d = tri(t)
+    if (d > 0).all(1).mean() < 0.5:  # znak t z warunku „przed kamerą”
+        t = -t
+        d = tri(t)
+    Xm = (d[:, :1] * A + (t + d[:, 1:] * B)) / 2  # środek odcinka między promieniami
+
+    def ang(u, v):
+        v = v / np.linalg.norm(v, axis=1, keepdims=True)
+        return np.degrees(np.arccos(np.clip((u * v).sum(1), -1, 1)))
+
+    err = np.maximum(ang(A, Xm), ang(B, Xm - t))
+    # Blisko nadiru szycie panoram jest mniej dokładne → luźniejszy próg (punkty służą tylko do poziomu podłogi).
+    front = (d > 0).all(1) & (err < 3.0)
+    z_unit = d[:, 0] * A[:, 2]
+    # Kandydaci na podłogę: przed obiema kamerami, poniżej N, promień ≥ 10° w dół.
+    floor = front & (A[:, 2] < -0.17) & (z_unit < 0)
+    if floor.sum() < 12:
+        return {"error": f"za mało kandydatów podłogi ({int(floor.sum())})"}
+    zf = np.sort(z_unit[floor])
+    # Podłoga = NAJNIŻSZY istotny poziom (meble/łóżko leżą wyżej), nie najgęstszy.
+    hist, edges = np.histogram(zf, bins=max(8, min(40, len(zf) // 5)))
+    k = int(np.argmax(hist >= max(4, 0.3 * hist.max())))
+    mode = (edges[k] + edges[k + 1]) / 2
+    sel = np.abs(zf - mode) < max(0.12 * abs(mode), edges[1] - edges[0])
+    if sel.sum() < 8:
+        return {"error": f"za mało punktów podłogi ({int(sel.sum())})"}
+    lam = C_n[2] / -float(np.median(zf[sel]))
+    if not (0.15 < lam < 8.0):
+        return {"error": f"odległość poza zakresem ({lam:.2f} m)"}
+    return {"position": C_n + lam * t, "baseline_m": lam, "inliers": int(best_in.sum()), "floor_points": int(sel.sum()),
+            "floor_spread": float(np.std(zf[sel]) / abs(mode))}
+
+
+def solve_center_known_rotation(P: np.ndarray, rays: np.ndarray, rng=None, thr_deg: float = 1.0) -> dict:
+    """Środek kamery z korespondencji 2D-3D przy znanej orientacji: promień b_i z C ma trafić w P_i.
+    RANSAC (2 punkty) + LS na inlierach. P, rays: w świecie (N×3)."""
+    rng = rng or np.random.default_rng(0)
+    if len(P) < 6:
+        return {"error": f"za mało punktów 3D ({len(P)})"}
+
+    def ls(idx):
+        A = np.zeros((3, 3))
+        b = np.zeros(3)
+        for i in idx:
+            M = np.eye(3) - np.outer(rays[i], rays[i])
+            A += M
+            b += M @ P[i]
+        return np.linalg.lstsq(A, b, rcond=None)[0]
+
+    def inliers(C):
+        v = P - C
+        v /= np.linalg.norm(v, axis=1, keepdims=True)
+        return np.degrees(np.arccos(np.clip((v * rays).sum(1), -1, 1))) < thr_deg
+
+    best = None
+    for _ in range(300):
+        C = ls(rng.choice(len(P), 2, replace=False))
+        inl = inliers(C)
+        if best is None or inl.sum() > best.sum():
+            best = inl
+    if best.sum() < 6:
+        return {"error": f"za mało zgodnych punktów 3D ({int(best.sum())}/{len(P)})"}
+    C = ls(np.flatnonzero(best))
+    inl = inliers(C)
+    C = ls(np.flatnonzero(inl))
+    return {"position": C, "inliers": int(inl.sum()), "total": len(P)}
+
+
+def _relocalize(work: Path, pp: dict, rec=None, pid_row: dict | None = None, min_inliers: int = 60) -> list[str]:
+    """Odzyskuje pozycje odrzuconych kamer (orientacja jest dobra). Kolejno:
+    1) duplikat (brak paralaksy z sąsiadem) → pozycja sąsiada,
+    2) punkty 3D modelu widziane przez sąsiadów (2D-3D, znana orientacja) → pewna,
+    3) jeden sąsiad + poziom podłogi → przybliżona (oznaczona)."""
+    import pycolmap
+
+    from yourlittlestep.geometry import CAM_FROM_PANO
+
+    rejected = pp.get("rejected", {})
+    if not rejected:
+        return []
+    from PIL import Image
+
+    w, h = Image.open(next((work / "images").glob("*.jpg"))).size
+    cam = pycolmap.Camera(model="EQUIRECTANGULAR", width=w, height=h, params=[w, h])
+    rec_imgs = {Path(i.name).stem: i for i in rec.images.values()} if rec is not None else {}
+    errors = pp.setdefault("reloc_errors", {})
+    fixed = []
+    with pycolmap.Database.open(work / "database.db") as db:
+        ids = {Path(i.name).stem: i.image_id for i in db.read_all_images()}
+        for x, xpose in list(rejected.items()):
+            Rx = np.array(xpose["rotation"])
+            to_w_x = (Rx @ CAM_FROM_PANO.T).T
+            nbs = []
+            for nb in pp["poses"]:
+                lo, hi = sorted((ids[nb], ids[x]))
+                if db.exists_two_view_geometry(lo, hi):
+                    m = db.read_two_view_geometry(lo, hi).inlier_matches
+                    if len(m) >= 30:
+                        nbs.append((len(m), nb, m if ids[nb] < ids[x] else m[:, ::-1]))
+            nbs.sort(key=lambda t: -t[0])
+            if not nbs:
+                errors[x] = "brak sąsiadów"
+                continue
+            kx_all = db.read_keypoints(ids[x])[:, :2]
+            result = None
+            # 1) duplikat
+            n_in, nb, m = nbs[0]
+            npose = pp["poses"][nb]
+            a = cam.cam_ray_from_img(db.read_keypoints(ids[nb])[m[:, 0], :2]) @ (np.array(npose["rotation"]) @ CAM_FROM_PANO.T).T
+            b = cam.cam_ray_from_img(kx_all[m[:, 1]]) @ to_w_x
+            par = np.degrees(np.arccos(np.clip((a * b).sum(1), -1, 1)))
+            if np.median(par) < 0.3:
+                result = (np.array(npose["position"]), f"duplikat {nb}", "pewna")
+            # 2) 2D-3D przez punkty sąsiadów
+            if result is None and rec is not None and pid_row is not None:
+                x_img_id = rec_imgs[x].image_id if x in rec_imgs else None
+                P, R = [], []
+                seen = set()
+                for _, nb2, m2 in nbs:
+                    if nb2 not in rec_imgs:
+                        continue
+                    im = rec_imgs[nb2]
+                    for kn, kx in m2:
+                        p2 = im.points2D[int(kn)]
+                        if not p2.has_point3D() or p2.point3D_id in seen:
+                            continue
+                        others = {e.image_id for e in rec.points3D[p2.point3D_id].track.elements} - {x_img_id}
+                        if len(others) < 2:  # punkt musi być wyznaczony przez ≥2 inne kamery
+                            continue
+                        seen.add(p2.point3D_id)
+                        P.append(pp["points"][pid_row[p2.point3D_id]])
+                        R.append(kx)
+                if len(P) >= 6:
+                    rays = cam.cam_ray_from_img(kx_all[np.array(R)]) @ to_w_x
+                    r = solve_center_known_rotation(np.array(P, float), rays)
+                    if "error" not in r:
+                        result = (r["position"], f"punkty 3D ({r['inliers']}/{r['total']})", "pewna")
+                    else:
+                        errors[x] = r["error"]
+            # 3) podłoga: z ≥2 sąsiadów wymagana zgodność; z jednego → przybliżona
+            if result is None:
+                est = []
+                for n2, nb2, m2 in nbs[:3]:
+                    if n2 < min_inliers:
+                        continue
+                    p2 = pp["poses"][nb2]
+                    rn = cam.cam_ray_from_img(db.read_keypoints(ids[nb2])[m2[:, 0], :2])
+                    rx = cam.cam_ray_from_img(kx_all[m2[:, 1]])
+                    r = relocalize_translation(np.array(p2["rotation"]), np.array(p2["position"]), Rx, rn, rx)
+                    if "error" in r:
+                        errors[x] = r["error"]
+                    else:
+                        est.append((r, nb2))
+                if len(est) >= 2:
+                    (r1, n1), (r2, _) = est[0], est[1]
+                    gap = np.linalg.norm(r1["position"] - r2["position"])
+                    if gap < max(0.10, 0.1 * min(r1["baseline_m"], r2["baseline_m"])):
+                        result = ((r1["position"] + r2["position"]) / 2, f"poziom podłogi (2 sąsiadów, zgodność {gap*100:.0f} cm)", "pewna")
+                    else:
+                        errors[x] = f"niezgodne szacunki z podłogi ({gap*100:.0f} cm)"
+                elif len(est) == 1 and len(nbs) == 1:
+                    r1, n1 = est[0]
+                    result = (r1["position"], f"poziom podłogi z {n1} ({r1['floor_points']} pkt)", "przybliżona")
+            if result is None:
+                continue
+            pos, src, conf = result
+            if abs(pos[2] - np.median(pp["heights_m"] or [pos[2]])) > HEIGHT_TOL_M:
+                errors[x] = "niespójna wysokość po relokalizacji"
+                continue
+            pp["poses"][x] = {"position": [round(float(v), 4) for v in pos], "rotation": xpose["rotation"],
+                              "source": src, "confidence": conf}
+            pp["heights_m"].append(float(pos[2]))
+            del rejected[x]
+            errors.pop(x, None)
+            fixed.append(x)
+    return fixed
 
 
 def _pose_check(rec, pp: dict, pid_index: dict) -> float:
@@ -252,6 +469,9 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
     pp = postprocess(cams, pts, order, params.camera_height_m)
     pose_err = _pose_check(rec, pp, {pid: k for k, pid in enumerate(pid_list)})
     uncertain = _reject_outliers(pp)
+    relocalized = _relocalize(work, pp, rec, {pid: k for k, pid in enumerate(pid_list)})
+    approx = [r for r in relocalized if pp["poses"][r].get("confidence") == "przybliżona"]
+    uncertain = [u for u in uncertain if u not in relocalized]
 
     missing = [sid for sid in order if sid not in pp["poses"]]
     if uncertain:
@@ -267,9 +487,11 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
         "height_std_cm": round(float(heights.std() * 100), 1),
         "pose_check_deg": round(pose_err, 3),
         "duration_s": round(time.time() - t0, 1), "camera_height_m": params.camera_height_m,
-        "uncertain": uncertain,
+        "uncertain": uncertain, "relocalized": relocalized, "approximate": approx,
     }
     warnings = list(warnings_pre)
+    if approx:
+        warnings.append(f"Przybliżona pozycja {len(approx)} zdjęć (słabe połączenie z resztą): sprawdź na rzucie.")
     if missing and len(missing) > len(uncertain):
         warnings.append(f"Nie udało się ustawić {len(missing)} z {len(order)} zdjęć.")
     if stats["tilt_max_deg"] > 3:
