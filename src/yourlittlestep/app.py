@@ -1,5 +1,7 @@
+import multiprocessing
 import os
 import sys
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QStandardPaths, Qt, QTimer
@@ -12,6 +14,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QProgressBar,
+    QToolButton,
 )
 
 from yourlittlestep import __version__, panorama
@@ -23,16 +26,26 @@ IMG_FILTER = "Panoramy 360 (*.jpg *.jpeg)"
 PROJ_FILTER = f"Projekt YourLittleStep (*{PROJECT_SUFFIX})"
 
 
-def cache_dir() -> Path:
+def cache_root() -> Path:
     if env := os.environ.get("YLS_CACHE_DIR"):
         return Path(env)
     base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
-    return Path(base or Path.home() / ".yourlittlestep") / "previews"
+    return Path(base or Path.home() / ".yourlittlestep")
+
+
+def cache_dir() -> Path:
+    return cache_root() / "previews"
+
+
+def sfm_work_dir(signature: str) -> Path:
+    return cache_root() / "sfm" / signature
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        from yourlittlestep.plan_view import PlanView
+        from yourlittlestep.sfm_runner import SfmRunner
         from yourlittlestep.ui_panels import EquipmentDialog, ScenePanel, SceneList
         from yourlittlestep.viewer_widget import ViewerWidget
 
@@ -63,6 +76,25 @@ class MainWindow(QMainWindow):
         d2.setMinimumWidth(280)
         self.addDockWidget(Qt.RightDockWidgetArea, d2)
 
+        self.plan = PlanView()
+        self.plan.scene_clicked.connect(self.scene_list.select)
+        d3 = QDockWidget("Rzut", self)
+        d3.setObjectName("plan")
+        d3.setWidget(self.plan)
+        self.addDockWidget(Qt.RightDockWidgetArea, d3)
+        self.splitDockWidget(d2, d3, Qt.Vertical)
+        self.resizeDocks([d2, d3], [300, 520], Qt.Vertical)
+        self.resizeDocks([d2], [340], Qt.Horizontal)
+
+        self.runner = SfmRunner(self)
+        self.runner.progress.connect(self._sfm_progress)
+        self.runner.finished.connect(self._sfm_done)
+        self.runner.failed.connect(self._sfm_failed)
+        self.runner.cancelled.connect(lambda: self._sfm_end("Przetwarzanie anulowane"))
+        self._yaw_timer = QTimer(self, interval=150)
+        self._yaw_timer.timeout.connect(self._poll_view)
+        self._yaw_timer.start()
+
         self._render_timer = QTimer(self, singleShot=True, interval=250)
         self._render_timer.timeout.connect(self._render_current)
 
@@ -70,6 +102,12 @@ class MainWindow(QMainWindow):
         self.busy_lbl = QLabel()
         self.statusBar().addPermanentWidget(self.busy_lbl)
         self.statusBar().addPermanentWidget(self.busy)
+        self.sfm_lbl = QLabel(visible=False)
+        self.sfm_bar = QProgressBar(maximumWidth=220, maximum=1000, visible=False, textVisible=False)
+        self.sfm_cancel = QToolButton(text="Anuluj", visible=False)
+        self.sfm_cancel.clicked.connect(self.cancel_processing)
+        for w in (self.sfm_lbl, self.sfm_bar, self.sfm_cancel):
+            self.statusBar().addPermanentWidget(w)
         self.jobs.busy_changed.connect(self._busy)
 
         self._build_menu()
@@ -98,6 +136,10 @@ class MainWindow(QMainWindow):
         self._act(m, "Za&kończ", self.close, QKeySequence.StandardKey.Quit)
         p = self.menuBar().addMenu("P&rojekt")
         self._act(p, "Profil &sprzętu…", self.edit_equipment)
+        r = self.menuBar().addMenu("Prze&twarzanie")
+        self.act_process = self._act(r, "&Przetwórz (pozycje zdjęć)", self.start_processing, "F5")
+        self.act_cancel = self._act(r, "&Anuluj", self.cancel_processing, "Esc")
+        self.act_cancel.setEnabled(False)
 
     # --- stan ---
     def _update_title(self):
@@ -125,6 +167,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e):  # noqa: N802
         if self.confirm_discard():
+            if self.runner.running:
+                self.runner.cancel()
             e.accept()
         else:
             e.ignore()
@@ -132,7 +176,8 @@ class MainWindow(QMainWindow):
     # --- projekt ---
     def set_project(self, p: Project):
         self.project = p
-        self.scene_list.set_scenes(p.scenes)
+        self.scene_list.set_scenes(p.scenes, p.reconstruction is not None)
+        self._refresh_plan()
         self.panel.set_scene(None)
         self.set_dirty(False)
         self._thumbnails(p.scenes)
@@ -184,8 +229,11 @@ class MainWindow(QMainWindow):
     def edit_equipment(self):
         dlg = self._EquipmentDialog(self.project.equipment, self)
         if dlg.exec():
+            old = self.project.equipment.camera_height_m
             self.project.equipment = dlg.result_profile()
             self.set_dirty()
+            if self.project.reconstruction and abs(old - self.project.equipment.camera_height_m) > 1e-6:
+                self.statusBar().showMessage("Zmieniono wysokość kamery: Przetwarzanie → Przetwórz (F5) przeliczy skalę w kilka sekund", 10000)
 
     # --- import ---
     def import_files_dialog(self):
@@ -209,7 +257,7 @@ class MainWindow(QMainWindow):
         if not new:
             self.statusBar().showMessage("Brak nowych zdjęć do importu", 4000)
             return
-        self.scene_list.set_scenes(self.project.scenes)
+        self.scene_list.set_scenes(self.project.scenes, self.project.reconstruction is not None)
         self._thumbnails(new)
         self.set_dirty()
         warn = sum(1 for s in new if s.warnings)
@@ -228,7 +276,74 @@ class MainWindow(QMainWindow):
     def show_scene(self, scene_id: str):
         s = self.project.scene(scene_id)
         self.panel.set_scene(s)
+        self.plan.set_selected(scene_id)
         self._render_current()
+
+    def _poll_view(self):
+        if self.plan.isVisible() and self.plan.selected:
+            self.viewer.run_js("window.ylsViewer && window.ylsViewer.getView()",
+                               lambda v: self.plan.set_view_yaw(v["yaw"]) if v else None)
+
+    # --- przetwarzanie (SfM) ---
+    def start_processing(self):
+        from yourlittlestep.sfm import SfmParams, signature
+
+        if self.runner.running:
+            return
+        scenes = self.project.sfm_inputs()
+        if len(scenes) < 2:
+            QMessageBox.information(self, "Przetwarzanie", "Potrzebne są co najmniej 2 zdjęcia.")
+            return
+        eq = self.project.equipment
+        params = SfmParams(nadir_cap_deg=eq.nadir_cap_deg, camera_height_m=eq.camera_height_m)
+        self._sfm_started = time.time()
+        self.runner.start(scenes, sfm_work_dir(signature(scenes, params)), params)
+        self.act_process.setEnabled(False)
+        self.act_cancel.setEnabled(True)
+        for w in (self.sfm_lbl, self.sfm_bar, self.sfm_cancel):
+            w.setVisible(True)
+
+    def cancel_processing(self):
+        if self.runner.running:
+            self.runner.cancel()
+
+    def _sfm_progress(self, frac: float, msg: str):
+        self.sfm_bar.setValue(int(frac * 1000))
+        el = int(time.time() - self._sfm_started)
+        self.sfm_lbl.setText(f"{msg} · {frac*100:.0f}% · {el // 60}:{el % 60:02d}")
+
+    def _sfm_end(self, msg: str):
+        for w in (self.sfm_lbl, self.sfm_bar, self.sfm_cancel):
+            w.setVisible(False)
+        self.act_process.setEnabled(True)
+        self.act_cancel.setEnabled(False)
+        self.statusBar().showMessage(msg, 10000)
+
+    def _sfm_done(self, result: dict):
+        self.project.apply_reconstruction(result)
+        self.set_dirty()
+        self.scene_list.set_scenes(self.project.scenes, True)
+        self._refresh_plan()
+        st = result["stats"]
+        self._sfm_end(f"Pozycje: {st['registered']}/{st['total']} zdjęć w {st['duration_s']:.0f} s")
+        if result["warnings"]:
+            names = [self.project.scene(i).name for i in result["missing"]]
+            extra = ("\n\nBez pozycji: " + ", ".join(names)) if names else ""
+            QMessageBox.warning(self, "Przetwarzanie zakończone z uwagami", "\n".join(result["warnings"]) + extra)
+
+    def _sfm_failed(self, err: str):
+        self._sfm_end("Przetwarzanie nie powiodło się")
+        QMessageBox.critical(self, "Przetwarzanie nie powiodło się", err.split("\n\n")[0][:600])
+
+    def _refresh_plan(self):
+        import numpy as np
+
+        pts = None
+        rec = self.project.reconstruction
+        if rec and rec.get("points_file") and Path(rec["points_file"]).exists():
+            pts = np.load(rec["points_file"])["xyz"]
+        self.plan.set_data(self.project.scenes, pts)
+        self.plan.set_selected(self.scene_list.current_id())
 
     def _scene_edited(self, scene_id: str, affects_render: bool):
         self.set_dirty()
@@ -268,6 +383,12 @@ class MainWindow(QMainWindow):
 
 
 def main() -> int:
+    multiprocessing.freeze_support()  # proces SfM w zamrożonym .exe
+    if "--sfm-cli" in sys.argv:  # tryb wsadowy (CI/test .exe): --sfm-cli <folder> <out.json> [--height H]
+        from yourlittlestep.sfm import cli
+
+        i = sys.argv.index("--sfm-cli")
+        return cli(sys.argv[i + 1:])
     register_scheme()
     app = QApplication(sys.argv)
     app.setApplicationName("YourLittleStep")

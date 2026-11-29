@@ -234,4 +234,5 @@ Obserwacje z podglądów 2000×1000:
 | 1 | ✅ viewer działa na zdjęciu X5 72 MP (podgląd 8192 px w ok. 2 s); CI zielone; test ręczny na Windows u użytkownika ✅ |
 | 2 | 🟡 projekt `.ylsproj` (JSON, `schema_version`=1, migracje, ścieżki względne, zapis atomowy), import plików/folderu (sort po EXIF), profil sprzętu, stos operacji + `exposure`, kolejka zadań w tle; 24 zdjęcia: import 0,1 s, miniatury 3,4 s; CI zielone; test na Windows u użytkownika (opcjonalnie) |
 | 3 | ✅ spike SfM: 24/24 panoram (sferyczny, global), pion 0,27°, skala spójna ±1 cm, 89 s na 4 CPU; wysokość kamery z drzwi 1,29 m; szczegóły: `spike/RESULTS.md` |
-| 4–12 | ⏳ nie rozpoczęte |
+| 4 | 🟡 „Przetwórz” (F5) w aplikacji: SfM w procesie potomnym (anulowanie, odporność na crash/OOM), postęp per etap, cache rekonstrukcji (ponowne przeliczenie skali 0,2 s), pozy w `.ylsproj` (schemat v2), panel Rzut (kamery, kierunek widoku, klik → scena), kontrola spójności orientacji 0,04°; 24/24 w 140 s (4 CPU); CI: regresja na Release `1` + SfM w spakowanym .exe; czeka na CI i test na Windows |
+| 5–12 | ⏳ nie rozpoczęte |

@@ -25,10 +25,11 @@ from yourlittlestep import ops as ops_mod
 from yourlittlestep.project import EquipmentProfile, OpEntry, Scene
 
 
-def scene_label(s: Scene) -> str:
+def scene_label(s: Scene, has_reconstruction: bool = False) -> str:
     t = s.captured_at[11:16] if s.captured_at else "--:--"
     warn = " ⚠" if s.warnings else ""
-    return f"{s.name}{warn}\n{t}\npiętro {s.floor}"
+    pos = ("\n✓ pozycja" if s.pose else "\n⚠ brak pozycji") if has_reconstruction else ""
+    return f"{s.name}{warn}\n{t} · piętro {s.floor}{pos}"
 
 
 class SceneList(QListWidget):
@@ -40,15 +41,22 @@ class SceneList(QListWidget):
         self.setSpacing(2)
         self.setWordWrap(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self._thumbs = {}
         self.currentItemChanged.connect(lambda cur, _prev: cur and self.scene_selected.emit(cur.data(Qt.UserRole)))
 
-    def set_scenes(self, scenes: list[Scene]) -> None:
+    has_reconstruction = False
+    _thumbs: dict  # id → ścieżka miniatury (przetrwa przebudowę listy)
+
+    def set_scenes(self, scenes: list[Scene], has_reconstruction: bool = False) -> None:
+        self.has_reconstruction = has_reconstruction
         cur = self.current_id()
         self.blockSignals(True)
         self.clear()
         for s in scenes:
-            it = QListWidgetItem(scene_label(s))
+            it = QListWidgetItem(scene_label(s, has_reconstruction))
             it.setData(Qt.UserRole, s.id)
+            if s.id in self._thumbs:
+                it.setIcon(QIcon(QPixmap(str(self._thumbs[s.id]))))
             if s.warnings:
                 it.setToolTip("\n".join(s.warnings))
             self.addItem(it)
@@ -63,6 +71,7 @@ class SceneList(QListWidget):
         return None
 
     def set_thumbnail(self, scene_id: str, path) -> None:
+        self._thumbs[scene_id] = path
         it = self.item_for(scene_id)
         if it:
             it.setIcon(QIcon(QPixmap(str(path))))
@@ -70,7 +79,7 @@ class SceneList(QListWidget):
     def refresh(self, s: Scene) -> None:
         it = self.item_for(s.id)
         if it:
-            it.setText(scene_label(s))
+            it.setText(scene_label(s, self.has_reconstruction))
 
     def current_id(self) -> str | None:
         it = self.currentItem()
@@ -171,6 +180,9 @@ class ScenePanel(QWidget):
         self.floor.setValue(s.floor)
         self.floor.blockSignals(False)
         t = s.captured_at.replace("T", " ") if s.captured_at else "brak daty"
+        if s.pose:
+            x, y, z = s.pose["position"]
+            t += f"<br>pozycja: x {x:.2f} m, y {y:.2f} m, wys. {z:.2f} m"
         warn = "<br><b>⚠ " + "<br>⚠ ".join(s.warnings) + "</b>" if s.warnings else ""
         self.info.setText(f"{s.width}×{s.height} · {t}<br><small>{s.file}</small>{warn}")
         self.info.setToolTip(s.file)

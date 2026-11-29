@@ -14,11 +14,12 @@ try {
 }
 
 // API dla hosta (Qt runJavaScript) i testów.
-declare global { interface Window { ylsViewer: { load(url: string): Promise<void>; setView(y: number, p: number, f?: number): void; centerPixel(): number[] | null; state: ViewerState } } }
+declare global { interface Window { ylsViewer: { load(url: string): Promise<void>; setView(y: number, p: number, f?: number): void; centerPixel(): number[] | null; getView(): { yaw: number; pitch: number; fov: number } | null; state: ViewerState } } }
 window.ylsViewer = {
   load: async (url) => { await viewer?.load(url); },
   setView: (y, p, f) => viewer?.setView(y, p, f),
   centerPixel: () => viewer?.centerPixel() ?? null,
+  getView: () => viewer?.getView() ?? null,
   state: viewer?.state ?? fallback,
 };
 

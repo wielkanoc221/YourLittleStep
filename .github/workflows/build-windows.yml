@@ -11,6 +11,7 @@ jobs:
     runs-on: windows-latest
     env:
       QTWEBENGINE_CHROMIUM_FLAGS: --ignore-gpu-blocklist --enable-unsafe-swiftshader
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,13 +29,37 @@ jobs:
           python-version: "3.12"
       - run: uv sync
       - run: uv run pytest -q
+
+      - name: Dane referencyjne (Release 1, cache)
+        uses: actions/cache@v4
+        with:
+          path: testdata/raw
+          key: testdata-release-1
+      - name: Pobierz dane referencyjne
+        shell: pwsh
+        run: |
+          if (-not (Test-Path testdata/raw/*.jpg)) { gh release download 1 -R ${{ github.repository }} -D testdata/raw -p "*.jpg" }
+          (Get-ChildItem testdata/raw/*.jpg).Count
+      - name: Regresja SfM (24 panoramy)
+        run: |
+          uv run python -m yourlittlestep.sfm testdata/raw sfm_out.json --height 1.29 --work sfm_work
+          uv run python tests/regression/check_sfm.py sfm_out.json
+
       - name: PyInstaller
-        run: uv run pyinstaller --noconfirm --windowed --name YourLittleStep --paths src --add-data "src/yourlittlestep/viewer_dist:yourlittlestep/viewer_dist" src/yourlittlestep/__main__.py
+        run: uv run pyinstaller --noconfirm --windowed --name YourLittleStep --paths src --collect-all pycolmap --add-data "src/yourlittlestep/viewer_dist:yourlittlestep/viewer_dist" src/yourlittlestep/__main__.py
       - name: Smoke test .exe
         shell: pwsh
         run: |
           $p = Start-Process dist/YourLittleStep/YourLittleStep.exe -ArgumentList "--smoke" -PassThru -Wait
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - name: SfM w spakowanym .exe (proces potomny, 7 zdjęć)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force testdata/subset | Out-Null
+          Get-ChildItem testdata/raw/*.jpg | Where-Object { $_.Name -match '_04[1-7]\.jpg$' } | Copy-Item -Destination testdata/subset
+          $p = Start-Process dist/YourLittleStep/YourLittleStep.exe -ArgumentList "--sfm-cli testdata/subset exe_out.json --height 1.29 --spawn --work exe_work" -PassThru -Wait
+          Write-Host "exit: $($p.ExitCode)"
+          uv run python tests/regression/check_sfm.py exe_out.json --subset
       - uses: actions/upload-artifact@v4
         with:
           name: YourLittleStep-win64

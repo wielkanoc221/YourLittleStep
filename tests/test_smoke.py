@@ -32,6 +32,9 @@ def test_import_folder_edit_save_reopen(qapp, pano_folder, tmp_path):
     win.set_dirty(False)
     q = Project.load(path)
     assert q.scenes[1].floor == 2 and q.scenes[1].ops[0].op == "exposure"
+    # miniatury przetrwają przebudowę listy (np. po przetworzeniu)
+    win.scene_list.set_scenes(win.project.scenes, True)
+    assert not win.scene_list.item(0).icon().isNull() and "pozycji" in win.scene_list.item(0).text()
     win2 = MainWindow()
     win2.open_project(path)
     assert win2.scene_list.count() == 4 and not win2.dirty

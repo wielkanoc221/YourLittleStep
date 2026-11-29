@@ -56,6 +56,10 @@ export class PanoViewer {
     this.camera.updateProjectionMatrix();
   }
 
+  getView(): { yaw: number; pitch: number; fov: number } {
+    return { yaw: THREE.MathUtils.radToDeg(this.yaw), pitch: THREE.MathUtils.radToDeg(this.pitch), fov: this.camera.fov };
+  }
+
   /** RGB piksela na środku widoku (testy orientacji). */
   centerPixel(): [number, number, number] {
     this.render();

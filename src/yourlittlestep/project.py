@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import ExifTags, Image
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 PROJECT_SUFFIX = ".ylsproj"
 IMAGE_SUFFIXES = {".jpg", ".jpeg"}
 
@@ -41,6 +41,8 @@ class Scene:
     floor: int = 0
     ops: list[OpEntry] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Poza w układzie świata (geometry.py): {"position": [x,y,z] m, "rotation": 3×3 world_from_pano}
+    pose: dict | None = None
 
 
 @dataclass
@@ -48,6 +50,8 @@ class Project:
     name: str = "Nowy projekt"
     equipment: EquipmentProfile = field(default_factory=EquipmentProfile)
     scenes: list[Scene] = field(default_factory=list)
+    # Wynik SfM: signature, created_at, stats, warnings, missing, points_file
+    reconstruction: dict | None = None
     schema_version: int = SCHEMA_VERSION
     path: Path | None = field(default=None, repr=False, compare=False)
 
@@ -85,6 +89,21 @@ class Project:
         self.scenes.sort(key=lambda s: (s.captured_at or "9999", s.name))
         return new
 
+    # --- rekonstrukcja ---
+    def sfm_inputs(self) -> list[tuple[str, str]]:
+        return [(s.id, str(self.abs_file(s))) for s in self.scenes if self.abs_file(s).exists()]
+
+    def apply_reconstruction(self, result: dict) -> None:
+        poses = result["poses"]
+        for s in self.scenes:
+            s.pose = poses.get(s.id)
+        self.reconstruction = {k: result[k] for k in ("signature", "created_at", "stats", "warnings", "missing", "points_file")}
+
+    def clear_reconstruction(self) -> None:
+        self.reconstruction = None
+        for s in self.scenes:
+            s.pose = None
+
     # --- zapis/odczyt ---
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -111,6 +130,7 @@ class Project:
             scenes=[
                 Scene(**{**s, "ops": [OpEntry(**o) for o in s.get("ops", [])]}) for s in d["scenes"]
             ],
+            reconstruction=d.get("reconstruction"),
             schema_version=d["schema_version"],
         )
         p.path = Path(path).resolve()
@@ -127,7 +147,14 @@ def _v0_to_v1(d: dict) -> dict:
     return d
 
 
-MIGRATIONS = {0: _v0_to_v1}
+def _v1_to_v2(d: dict) -> dict:
+    d.setdefault("reconstruction", None)
+    for s in d.get("scenes", []):
+        s.setdefault("pose", None)
+    return d
+
+
+MIGRATIONS = {0: _v0_to_v1, 1: _v1_to_v2}
 
 
 def migrate(d: dict) -> dict:

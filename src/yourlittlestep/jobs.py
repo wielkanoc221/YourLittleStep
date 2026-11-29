@@ -1,30 +1,13 @@
-"""Kolejka zadań w tle (QThreadPool). Wyniki wracają sygnałem w wątku GUI."""
+"""Kolejka zadań w tle. Wątki robocze → jeden stały mostek QObject → wyniki w wątku GUI."""
 from __future__ import annotations
 
+import itertools
+import os
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
-
-
-class _Signals(QObject):
-    done = Signal(object)
-    failed = Signal(str)
-
-
-class _Task(QRunnable):
-    def __init__(self, fn: Callable[..., Any], args: tuple):
-        super().__init__()
-        self.fn, self.args = fn, args
-        self.signals = _Signals()
-
-    def run(self):
-        try:
-            res = self.fn(*self.args)
-        except Exception:  # noqa: BLE001
-            self.signals.failed.emit(traceback.format_exc(limit=3))
-        else:
-            self.signals.done.emit(res)
+from PySide6.QtCore import QObject, Signal
 
 
 class JobQueue(QObject):
@@ -32,41 +15,46 @@ class JobQueue(QObject):
 
     busy_changed = Signal(int)  # liczba aktywnych zadań
     error = Signal(str)
+    _finished = Signal(int, object, object)  # token, wynik, błąd (emitowany z wątku roboczego)
 
     def __init__(self, parent=None, max_threads: int | None = None):
         super().__init__(parent)
-        self.pool = QThreadPool(self)
-        if max_threads:
-            self.pool.setMaxThreadCount(max_threads)
+        self._pool = ThreadPoolExecutor(max_workers=max_threads or min(4, os.cpu_count() or 2))
+        self._ids = itertools.count()
+        self._pending: dict[int, tuple[Callable | None, str | None, int | None]] = {}
         self._gen: dict[str, int] = {}
-        self._active = 0
-        self._tasks: set[_Task] = set()  # trzymamy referencje do końca
+        self._finished.connect(self._on_finished)  # QObject w wątku GUI → połączenie kolejkowane
 
     @property
     def active(self) -> int:
-        return self._active
+        return len(self._pending)
 
-    def submit(self, fn, args=(), on_done=None, key: str | None = None) -> None:
+    def submit(self, fn: Callable[..., Any], args=(), on_done=None, key: str | None = None) -> None:
         gen = None
         if key is not None:
             gen = self._gen[key] = self._gen.get(key, 0) + 1
-        t = _Task(fn, tuple(args))
-        self._tasks.add(t)
+        token = next(self._ids)
+        self._pending[token] = (on_done, key, gen)
+        self.busy_changed.emit(self.active)
+        self._pool.submit(self._run, token, fn, tuple(args))
 
-        def finish(res=None, err=None):
-            self._tasks.discard(t)
-            self._active -= 1
-            self.busy_changed.emit(self._active)
-            if err is not None:
-                self.error.emit(err)
-            elif on_done and (key is None or self._gen.get(key) == gen):
-                on_done(res)
+    def _run(self, token, fn, args):
+        try:
+            res, err = fn(*args), None
+        except Exception:  # noqa: BLE001
+            res, err = None, traceback.format_exc(limit=3)
+        try:
+            self._finished.emit(token, res, err)
+        except RuntimeError:  # obiekt zniszczony przy zamykaniu aplikacji
+            pass
 
-        t.signals.done.connect(lambda r: finish(res=r))
-        t.signals.failed.connect(lambda e: finish(err=e))
-        self._active += 1
-        self.busy_changed.emit(self._active)
-        self.pool.start(t)
+    def _on_finished(self, token, res, err):
+        on_done, key, gen = self._pending.pop(token, (None, None, None))
+        self.busy_changed.emit(self.active)
+        if err is not None:
+            self.error.emit(err)
+        elif on_done and (key is None or self._gen.get(key) == gen):
+            on_done(res)
 
-    def wait(self, ms: int = -1) -> bool:
-        return self.pool.waitForDone(ms)
+    def wait(self) -> None:
+        self._pool.shutdown(wait=True)

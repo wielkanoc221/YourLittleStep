@@ -11,5 +11,11 @@ uv sync
 uv run yourlittlestep
 uv run pytest            # Linux bez GPU: xvfb-run + QT_QPA_PLATFORM=xcb
 ```
-Konwencja orientacji: yaw=0 → środek equirect (u=0.5), +yaw → w prawo.
+Konwencje geometrii (świat w metrach, Z w górę, podłoga z=0, orientacja panoram): `src/yourlittlestep/geometry.py`.
+
+## SfM (pozycje zdjęć)
+- w aplikacji: **Przetwarzanie → Przetwórz (F5)**; liczy w osobnym procesie, można anulować (Esc)
+- CLI: `uv run python -m yourlittlestep.sfm <folder_jpg> out.json --height 1.29 [--spawn]`
+- `.exe`: `YourLittleStep.exe --sfm-cli <folder_jpg> out.json --height 1.29`
+- bramka jakości: `python tests/regression/check_sfm.py out.json` (CI na Release `1`)
 Build `.exe`: GitHub Actions → workflow `build-windows` → artefakt `YourLittleStep-win64`.
