@@ -273,9 +273,22 @@ def worker_main(scenes, work, params_dict, queue) -> None:
         queue.put(("error", f"{e}\n\n{traceback.format_exc(limit=4)}"))
 
 
+def _utf8_console() -> None:
+    """Konsola Windows (cp1252) nie zna polskich znaków → UTF-8, a w razie czego zamiana znaków."""
+    import sys
+
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (ValueError, OSError):
+                pass
+
+
 def cli(argv=None) -> int:
     import argparse
 
+    _utf8_console()
     ap = argparse.ArgumentParser(prog="yourlittlestep.sfm")
     ap.add_argument("folder", type=Path)
     ap.add_argument("out", type=Path)

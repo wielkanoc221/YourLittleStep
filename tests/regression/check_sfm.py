@@ -4,6 +4,8 @@ import json
 import math
 import sys
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 res = json.load(open(sys.argv[1], encoding="utf-8"))
 subset = "--subset" in sys.argv
 st, poses = res["stats"], res["poses"]

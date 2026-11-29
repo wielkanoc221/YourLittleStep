@@ -74,3 +74,17 @@ def test_migration_v1_to_v2_and_reconstruction(pano_folder, tmp_path):
     p.save(tmp_path / "r.ylsproj")
     q = Project.load(tmp_path / "r.ylsproj")
     assert q.scenes[0].pose == pose and q.reconstruction["missing"] == [p.scenes[1].id]
+
+
+def test_cli_survives_cp1252_console(monkeypatch, tmp_path):
+    """Regresja: polskie znaki w postępie nie mogą wywalić CLI na konsoli Windows."""
+    import io
+    import sys
+
+    from yourlittlestep import sfm
+
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="cp1252"))
+    sfm._utf8_console()
+    print("Wykrywanie cech · zdjęć ±", flush=True)
+    assert "Wykrywanie".encode() in raw.getvalue()
