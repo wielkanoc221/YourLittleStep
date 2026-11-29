@@ -31,10 +31,14 @@ class SchemeHandler(QWebEngineUrlSchemeHandler):
         super().__init__(parent)
         self.viewer_dir = viewer_dir.resolve()
         self._media: dict[str, Path] = {}
+        self._by_path: dict[Path, str] = {}
 
     def add_media(self, path: Path) -> str:
-        token = secrets.token_hex(8) + Path(path).suffix.lower()
-        self._media[token] = Path(path)
+        path = Path(path)
+        token = self._by_path.get(path)
+        if token is None:
+            token = self._by_path[path] = secrets.token_hex(8) + path.suffix.lower()
+            self._media[token] = path
         return f"yls://media/{token}"
 
     def _resolve(self, host: str, rel: str) -> Path | None:

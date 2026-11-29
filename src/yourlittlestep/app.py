@@ -1,18 +1,31 @@
+import os
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths, QTimer
+from PySide6.QtCore import QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
-from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox
+from PySide6.QtWidgets import (
+    QApplication,
+    QDockWidget,
+    QFileDialog,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QProgressBar,
+)
 
-from yourlittlestep import __version__
-from yourlittlestep import panorama
+from yourlittlestep import __version__, panorama
+from yourlittlestep.jobs import JobQueue
+from yourlittlestep.project import IMAGE_SUFFIXES, PROJECT_SUFFIX, Project
 from yourlittlestep.scheme import register_scheme
 
 IMG_FILTER = "Panoramy 360 (*.jpg *.jpeg)"
+PROJ_FILTER = f"Projekt YourLittleStep (*{PROJECT_SUFFIX})"
 
 
 def cache_dir() -> Path:
+    if env := os.environ.get("YLS_CACHE_DIR"):
+        return Path(env)
     base = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
     return Path(base or Path.home() / ".yourlittlestep") / "previews"
 
@@ -20,52 +33,238 @@ def cache_dir() -> Path:
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        from yourlittlestep.ui_panels import EquipmentDialog, ScenePanel, SceneList
         from yourlittlestep.viewer_widget import ViewerWidget
 
-        self.setWindowTitle(f"YourLittleStep {__version__}")
-        self.resize(1280, 800)
+        self._EquipmentDialog = EquipmentDialog
+        self.resize(1400, 850)
+        self.jobs = JobQueue(self)
+        self.jobs.error.connect(lambda e: self.statusBar().showMessage("Błąd zadania: " + e.splitlines()[-1], 8000))
+        self.project = Project()
+        self.dirty = False
+
         self.viewer = ViewerWidget(self)
         self.setCentralWidget(self.viewer)
         self.setAcceptDrops(True)
 
+        self.scene_list = SceneList()
+        self.scene_list.scene_selected.connect(self.show_scene)
+        d = QDockWidget("Sceny", self)
+        d.setObjectName("scenes")
+        d.setWidget(self.scene_list)
+        d.setMinimumWidth(260)
+        self.addDockWidget(Qt.LeftDockWidgetArea, d)
+
+        self.panel = ScenePanel()
+        self.panel.edited.connect(self._scene_edited)
+        d2 = QDockWidget("Właściwości", self)
+        d2.setObjectName("props")
+        d2.setWidget(self.panel)
+        d2.setMinimumWidth(280)
+        self.addDockWidget(Qt.RightDockWidgetArea, d2)
+
+        self._render_timer = QTimer(self, singleShot=True, interval=250)
+        self._render_timer.timeout.connect(self._render_current)
+
+        self.busy = QProgressBar(maximumWidth=120, maximum=0, visible=False)
+        self.busy_lbl = QLabel()
+        self.statusBar().addPermanentWidget(self.busy_lbl)
+        self.statusBar().addPermanentWidget(self.busy)
+        self.jobs.busy_changed.connect(self._busy)
+
+        self._build_menu()
+        self._update_title()
+        self.statusBar().showMessage("Plik → Importuj zdjęcia (Ctrl+I) lub przeciągnij JPEG/folder do okna")
+
+    # --- menu ---
+    def _act(self, menu, text, slot, shortcut=None):
+        a = QAction(text, self)
+        if shortcut:
+            a.setShortcut(shortcut)
+        a.triggered.connect(slot)
+        menu.addAction(a)
+        return a
+
+    def _build_menu(self):
         m = self.menuBar().addMenu("&Plik")
-        a = QAction("&Otwórz panoramę…", self, shortcut=QKeySequence.StandardKey.Open)
-        a.triggered.connect(self.open_dialog)
-        m.addAction(a)
-        q = QAction("&Zakończ", self, shortcut=QKeySequence.StandardKey.Quit)
-        q.triggered.connect(self.close)
-        m.addAction(q)
-        self.statusBar().showMessage("Plik → Otwórz panoramę (Ctrl+O) lub przeciągnij JPEG do okna")
+        self._act(m, "&Nowy projekt", self.new_project, QKeySequence.StandardKey.New)
+        self._act(m, "&Otwórz projekt…", self.open_project_dialog, QKeySequence.StandardKey.Open)
+        self._act(m, "&Zapisz", self.save, QKeySequence.StandardKey.Save)
+        self._act(m, "Zapisz &jako…", self.save_as, QKeySequence.StandardKey.SaveAs)
+        m.addSeparator()
+        self._act(m, "&Importuj zdjęcia…", self.import_files_dialog, "Ctrl+I")
+        self._act(m, "Importuj &folder…", self.import_folder_dialog, "Ctrl+Shift+I")
+        m.addSeparator()
+        self._act(m, "Za&kończ", self.close, QKeySequence.StandardKey.Quit)
+        p = self.menuBar().addMenu("P&rojekt")
+        self._act(p, "Profil &sprzętu…", self.edit_equipment)
 
-    def open_dialog(self):
-        fn, _ = QFileDialog.getOpenFileName(self, "Otwórz panoramę", "", IMG_FILTER)
-        if fn:
-            self.open_panorama(Path(fn))
+    # --- stan ---
+    def _update_title(self):
+        name = self.project.path.name if self.project.path else "bez nazwy"
+        self.setWindowTitle(f"{'*' if self.dirty else ''}{name} — YourLittleStep {__version__}")
 
-    def open_panorama(self, path) -> None:
-        path = Path(path)
-        try:
-            info = panorama.inspect(path)
-            preview = panorama.make_preview(path, cache_dir())
-        except Exception as e:  # noqa: BLE001
-            QMessageBox.critical(self, "Błąd", f"Nie można wczytać {path.name}:\n{e}")
+    def set_dirty(self, v=True):
+        self.dirty = v
+        self._update_title()
+
+    def _busy(self, n: int):
+        self.busy.setVisible(n > 0)
+        self.busy_lbl.setText(f"Zadania w tle: {n}" if n else "")
+
+    def confirm_discard(self) -> bool:
+        if not self.dirty:
+            return True
+        r = QMessageBox.question(
+            self, "Niezapisane zmiany", "Zapisać zmiany w projekcie?",
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
+        )
+        if r == QMessageBox.Save:
+            return self.save()
+        return r == QMessageBox.Discard
+
+    def closeEvent(self, e):  # noqa: N802
+        if self.confirm_discard():
+            e.accept()
+        else:
+            e.ignore()
+
+    # --- projekt ---
+    def set_project(self, p: Project):
+        self.project = p
+        self.scene_list.set_scenes(p.scenes)
+        self.panel.set_scene(None)
+        self.set_dirty(False)
+        self._thumbnails(p.scenes)
+        if p.scenes:
+            self.scene_list.select(p.scenes[0].id)
+
+    def new_project(self):
+        if self.confirm_discard():
+            self.set_project(Project())
+
+    def open_project_dialog(self):
+        if not self.confirm_discard():
             return
-        self.viewer.show_panorama(preview)
-        msg = f"{path.name} — {info.width}×{info.height}"
-        if info.warnings:
-            msg += " — ⚠ " + "; ".join(info.warnings)
-        self.statusBar().showMessage(msg)
+        fn, _ = QFileDialog.getOpenFileName(self, "Otwórz projekt", "", PROJ_FILTER)
+        if fn:
+            self.open_project(Path(fn))
 
+    def open_project(self, path: Path):
+        try:
+            p = Project.load(path)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "Błąd", f"Nie można otworzyć projektu:\n{e}")
+            return
+        missing = [s.name for s in p.scenes if not p.abs_file(s).exists()]
+        self.set_project(p)
+        if missing:
+            QMessageBox.warning(self, "Brakujące pliki", "Nie znaleziono zdjęć:\n" + "\n".join(missing[:20]))
+
+    def save(self) -> bool:
+        if not self.project.path:
+            return self.save_as()
+        self.project.save()
+        self.set_dirty(False)
+        self.statusBar().showMessage(f"Zapisano {self.project.path}", 4000)
+        return True
+
+    def save_as(self) -> bool:
+        fn, _ = QFileDialog.getSaveFileName(self, "Zapisz projekt", f"{self.project.name}{PROJECT_SUFFIX}", PROJ_FILTER)
+        if not fn:
+            return False
+        path = Path(fn)
+        if path.suffix != PROJECT_SUFFIX:
+            path = path.with_suffix(PROJECT_SUFFIX)
+        self.project.name = path.stem
+        self.project.save(path)
+        self.set_dirty(False)
+        return True
+
+    def edit_equipment(self):
+        dlg = self._EquipmentDialog(self.project.equipment, self)
+        if dlg.exec():
+            self.project.equipment = dlg.result_profile()
+            self.set_dirty()
+
+    # --- import ---
+    def import_files_dialog(self):
+        fns, _ = QFileDialog.getOpenFileNames(self, "Importuj zdjęcia 360", "", IMG_FILTER)
+        if fns:
+            self.import_paths([Path(f) for f in fns])
+
+    def import_folder_dialog(self):
+        d = QFileDialog.getExistingDirectory(self, "Importuj folder ze zdjęciami 360")
+        if d:
+            self.import_paths([Path(d)])
+
+    def import_paths(self, paths: list[Path]):
+        files = []
+        for p in paths:
+            if p.is_dir():
+                files += sorted(f for f in p.iterdir() if f.suffix.lower() in IMAGE_SUFFIXES)
+            elif p.suffix.lower() in IMAGE_SUFFIXES:
+                files.append(p)
+        new = self.project.add_images(files)
+        if not new:
+            self.statusBar().showMessage("Brak nowych zdjęć do importu", 4000)
+            return
+        self.scene_list.set_scenes(self.project.scenes)
+        self._thumbnails(new)
+        self.set_dirty()
+        warn = sum(1 for s in new if s.warnings)
+        self.statusBar().showMessage(f"Zaimportowano {len(new)} zdjęć" + (f", {warn} z ostrzeżeniami" if warn else ""), 6000)
+        if not self.scene_list.current_id():
+            self.scene_list.select(new[0].id)
+
+    def _thumbnails(self, scenes):
+        for s in scenes:
+            src = self.project.abs_file(s)
+            if src.exists():
+                self.jobs.submit(panorama.make_thumbnail, (src, cache_dir()),
+                                 lambda path, sid=s.id: self.scene_list.set_thumbnail(sid, path))
+
+    # --- scena / viewer ---
+    def show_scene(self, scene_id: str):
+        s = self.project.scene(scene_id)
+        self.panel.set_scene(s)
+        self._render_current()
+
+    def _scene_edited(self, scene_id: str, affects_render: bool):
+        self.set_dirty()
+        self.scene_list.refresh(self.project.scene(scene_id))
+        if affects_render:
+            self._render_timer.start()
+
+    def _render_current(self):
+        sid = self.scene_list.current_id()
+        if not sid:
+            return
+        s = self.project.scene(sid)
+        src = self.project.abs_file(s)
+        if not src.exists():
+            self.statusBar().showMessage(f"Brak pliku: {src}", 6000)
+            return
+        ops = [type(o)(**vars(o)) for o in s.ops]  # kopia → wątek nie widzi późniejszych edycji
+        self.jobs.submit(panorama.make_preview, (src, cache_dir(), panorama.PREVIEW_MAX_W, ops),
+                         self._preview_ready, key="preview")
+
+    def _preview_ready(self, path):
+        self.viewer.show_panorama(path)
+
+    # --- drag & drop ---
     def dragEnterEvent(self, e):  # noqa: N802
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
 
     def dropEvent(self, e):  # noqa: N802
-        for u in e.mimeData().urls():
-            p = Path(u.toLocalFile())
-            if p.suffix.lower() in (".jpg", ".jpeg"):
-                self.open_panorama(p)
-                break
+        paths = [Path(u.toLocalFile()) for u in e.mimeData().urls()]
+        proj = [p for p in paths if p.suffix == PROJECT_SUFFIX]
+        if proj:
+            if self.confirm_discard():
+                self.open_project(proj[0])
+        else:
+            self.import_paths(paths)
 
 
 def main() -> int:
@@ -74,10 +273,13 @@ def main() -> int:
     app.setApplicationName("YourLittleStep")
     win = MainWindow()
     win.show()
-    files = [a for a in sys.argv[1:] if not a.startswith("--")]
-    if files:
-        win.open_panorama(Path(files[0]))
+    args = [Path(a) for a in sys.argv[1:] if not a.startswith("--")]
+    if args and args[0].suffix == PROJECT_SUFFIX:
+        win.open_project(args[0])
+    elif args:
+        win.import_paths(args)
     if "--smoke" in sys.argv:  # CI: start i wyjście
+        win.dirty = False
         QTimer.singleShot(3000, app.quit)
     return app.exec()
 

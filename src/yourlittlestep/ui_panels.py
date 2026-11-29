@@ -1,0 +1,267 @@
+"""Panele boczne: lista scen, właściwości sceny, stos operacji, profil sprzętu."""
+from __future__ import annotations
+
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from yourlittlestep import ops as ops_mod
+from yourlittlestep.project import EquipmentProfile, OpEntry, Scene
+
+
+def scene_label(s: Scene) -> str:
+    t = s.captured_at[11:16] if s.captured_at else "--:--"
+    warn = " ⚠" if s.warnings else ""
+    return f"{s.name}{warn}\n{t}\npiętro {s.floor}"
+
+
+class SceneList(QListWidget):
+    scene_selected = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setIconSize(QSize(160, 80))
+        self.setSpacing(2)
+        self.setWordWrap(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.currentItemChanged.connect(lambda cur, _prev: cur and self.scene_selected.emit(cur.data(Qt.UserRole)))
+
+    def set_scenes(self, scenes: list[Scene]) -> None:
+        cur = self.current_id()
+        self.blockSignals(True)
+        self.clear()
+        for s in scenes:
+            it = QListWidgetItem(scene_label(s))
+            it.setData(Qt.UserRole, s.id)
+            if s.warnings:
+                it.setToolTip("\n".join(s.warnings))
+            self.addItem(it)
+        self.blockSignals(False)
+        if cur:
+            self.select(cur)
+
+    def item_for(self, scene_id: str) -> QListWidgetItem | None:
+        for i in range(self.count()):
+            if self.item(i).data(Qt.UserRole) == scene_id:
+                return self.item(i)
+        return None
+
+    def set_thumbnail(self, scene_id: str, path) -> None:
+        it = self.item_for(scene_id)
+        if it:
+            it.setIcon(QIcon(QPixmap(str(path))))
+
+    def refresh(self, s: Scene) -> None:
+        it = self.item_for(s.id)
+        if it:
+            it.setText(scene_label(s))
+
+    def current_id(self) -> str | None:
+        it = self.currentItem()
+        return it.data(Qt.UserRole) if it else None
+
+    def select(self, scene_id: str) -> None:
+        it = self.item_for(scene_id)
+        if it:
+            self.setCurrentItem(it)
+
+
+class ParamForm(QWidget):
+    """Formularz generowany z params_schema operacji."""
+
+    changed = Signal(dict)
+
+    def __init__(self, schema: dict, values: dict, parent=None):
+        super().__init__(parent)
+        lay = QFormLayout(self)
+        self._values = dict(values)
+        for key, spec in schema.items():
+            if spec["type"] == "float":
+                w = QDoubleSpinBox()
+                w.setRange(spec["min"], spec["max"])
+                w.setSingleStep(spec.get("step", 0.1))
+                w.setDecimals(2)
+                w.setValue(float(values.get(key, spec["default"])))
+                w.valueChanged.connect(lambda v, k=key: self._set(k, v))
+            elif spec["type"] == "int":
+                w = QSpinBox()
+                w.setRange(spec["min"], spec["max"])
+                w.setValue(int(values.get(key, spec["default"])))
+                w.valueChanged.connect(lambda v, k=key: self._set(k, v))
+            else:
+                w = QLabel(f"(typ {spec['type']} nieobsługiwany)")
+            lay.addRow(spec.get("label", key), w)
+
+    def _set(self, k, v):
+        self._values[k] = v
+        self.changed.emit(dict(self._values))
+
+
+class ScenePanel(QWidget):
+    """Właściwości sceny + stos operacji. Emituje `edited` po każdej zmianie."""
+
+    edited = Signal(str, bool)  # scene_id, czy zmienia render
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.scene: Scene | None = None
+        v = QVBoxLayout(self)
+
+        g = QGroupBox("Scena")
+        f = QFormLayout(g)
+        self.name = QLineEdit()
+        self.name.editingFinished.connect(self._name_changed)
+        self.floor = QSpinBox()
+        self.floor.setRange(-3, 20)
+        self.floor.valueChanged.connect(self._floor_changed)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        f.addRow("Nazwa", self.name)
+        f.addRow("Piętro", self.floor)
+        f.addRow(self.info)
+        v.addWidget(g)
+
+        g2 = QGroupBox("Operacje (niedestrukcyjne)")
+        v2 = QVBoxLayout(g2)
+        self.op_list = QListWidget()
+        self.op_list.setMaximumHeight(120)
+        self.op_list.itemChanged.connect(self._op_toggled)
+        self.op_list.currentRowChanged.connect(self._show_params)
+        v2.addWidget(self.op_list)
+        row = QHBoxLayout()
+        self.add_btn = QPushButton("+ Dodaj")
+        m = QMenu(self.add_btn)
+        for op_id, cls in ops_mod.REGISTRY.items():
+            m.addAction(cls.label, lambda o=op_id: self.add_op(o))
+        self.add_btn.setMenu(m)
+        self.del_btn = QPushButton("Usuń")
+        self.del_btn.clicked.connect(self.remove_op)
+        row.addWidget(self.add_btn)
+        row.addWidget(self.del_btn)
+        v2.addLayout(row)
+        self.params_box = QVBoxLayout()
+        v2.addLayout(self.params_box)
+        v.addWidget(g2)
+        v.addStretch(1)
+        self.setEnabled(False)
+
+    def set_scene(self, s: Scene | None) -> None:
+        self.scene = s
+        self.setEnabled(s is not None)
+        if not s:
+            return
+        self.name.setText(s.name)
+        self.floor.blockSignals(True)
+        self.floor.setValue(s.floor)
+        self.floor.blockSignals(False)
+        t = s.captured_at.replace("T", " ") if s.captured_at else "brak daty"
+        warn = "<br><b>⚠ " + "<br>⚠ ".join(s.warnings) + "</b>" if s.warnings else ""
+        self.info.setText(f"{s.width}×{s.height} · {t}<br><small>{s.file}</small>{warn}")
+        self.info.setToolTip(s.file)
+        self._fill_ops()
+
+    def _fill_ops(self, select: int = -1):
+        self.op_list.blockSignals(True)
+        self.op_list.clear()
+        for o in self.scene.ops:
+            cls = ops_mod.REGISTRY.get(o.op)
+            it = QListWidgetItem(cls.label if cls else f"{o.op} (brak wtyczki)")
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if o.enabled else Qt.Unchecked)
+            self.op_list.addItem(it)
+        self.op_list.blockSignals(False)
+        self.op_list.setCurrentRow(select if select >= 0 else self.op_list.count() - 1)
+        self._show_params(self.op_list.currentRow())
+
+    def _clear_params(self):
+        while self.params_box.count():
+            w = self.params_box.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+
+    def _show_params(self, row: int):
+        self._clear_params()
+        if not self.scene or not (0 <= row < len(self.scene.ops)):
+            return
+        o = self.scene.ops[row]
+        cls = ops_mod.REGISTRY.get(o.op)
+        if cls:
+            form = ParamForm(cls.params_schema, {**cls.defaults(), **o.params})
+            form.changed.connect(lambda vals, o=o: self._params_changed(o, vals))
+            self.params_box.addWidget(form)
+
+    def _params_changed(self, o: OpEntry, vals: dict):
+        o.params = vals
+        self.edited.emit(self.scene.id, True)
+
+    def add_op(self, op_id: str):
+        cls = ops_mod.REGISTRY[op_id]
+        self.scene.ops.append(OpEntry(op=op_id, params=cls.defaults()))
+        self._fill_ops()
+        self.edited.emit(self.scene.id, True)
+
+    def remove_op(self):
+        row = self.op_list.currentRow()
+        if self.scene and 0 <= row < len(self.scene.ops):
+            del self.scene.ops[row]
+            self._fill_ops()
+            self.edited.emit(self.scene.id, True)
+
+    def _op_toggled(self, it: QListWidgetItem):
+        row = self.op_list.row(it)
+        self.scene.ops[row].enabled = it.checkState() == Qt.Checked
+        self.edited.emit(self.scene.id, True)
+
+    def _name_changed(self):
+        if self.scene and self.name.text().strip() and self.name.text() != self.scene.name:
+            self.scene.name = self.name.text().strip()
+            self.edited.emit(self.scene.id, False)
+
+    def _floor_changed(self, v: int):
+        if self.scene and v != self.scene.floor:
+            self.scene.floor = v
+            self.edited.emit(self.scene.id, False)
+
+
+class EquipmentDialog(QDialog):
+    def __init__(self, eq: EquipmentProfile, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Profil sprzętu")
+        f = QFormLayout(self)
+        self.name = QLineEdit(eq.name)
+        self.height = QDoubleSpinBox()
+        self.height.setRange(0.2, 3.0)
+        self.height.setDecimals(2)
+        self.height.setSingleStep(0.01)
+        self.height.setSuffix(" m")
+        self.height.setValue(eq.camera_height_m)
+        self.nadir = QDoubleSpinBox()
+        self.nadir.setRange(0.0, 45.0)
+        self.nadir.setSuffix(" °")
+        self.nadir.setValue(eq.nadir_cap_deg)
+        f.addRow("Nazwa", self.name)
+        f.addRow("Wysokość obiektywu nad podłogą", self.height)
+        f.addRow("Maska nadiru (statyw)", self.nadir)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+    def result_profile(self) -> EquipmentProfile:
+        return EquipmentProfile(self.name.text().strip() or "Profil", self.height.value(), self.nadir.value())

@@ -1,0 +1,174 @@
+"""Model projektu + zapis/odczyt JSON z wersjonowaniem schematu."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from PIL import ExifTags, Image
+
+SCHEMA_VERSION = 1
+PROJECT_SUFFIX = ".ylsproj"
+IMAGE_SUFFIXES = {".jpg", ".jpeg"}
+
+
+@dataclass
+class EquipmentProfile:
+    name: str = "Insta360 X5 + kij"
+    camera_height_m: float = 1.60  # środek obiektywu nad podłogą
+    nadir_cap_deg: float = 12.0  # czapa maski statywu (od nadiru)
+
+
+@dataclass
+class OpEntry:
+    op: str
+    params: dict = field(default_factory=dict)
+    enabled: bool = True
+
+
+@dataclass
+class Scene:
+    id: str
+    file: str  # względnie do katalogu projektu, gdy się da
+    name: str
+    width: int = 0
+    height: int = 0
+    captured_at: str | None = None  # ISO 8601
+    floor: int = 0
+    ops: list[OpEntry] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Project:
+    name: str = "Nowy projekt"
+    equipment: EquipmentProfile = field(default_factory=EquipmentProfile)
+    scenes: list[Scene] = field(default_factory=list)
+    schema_version: int = SCHEMA_VERSION
+    path: Path | None = field(default=None, repr=False, compare=False)
+
+    # --- ścieżki ---
+    @property
+    def base_dir(self) -> Path | None:
+        return self.path.parent if self.path else None
+
+    def abs_file(self, scene: Scene) -> Path:
+        p = Path(scene.file)
+        return p if p.is_absolute() or not self.base_dir else (self.base_dir / p).resolve()
+
+    def _rel(self, p: Path) -> str:
+        p = Path(p).resolve()
+        if self.base_dir:
+            try:
+                return Path(os.path.relpath(p, self.base_dir)).as_posix()
+            except ValueError:  # inny dysk na Windows
+                pass
+        return p.as_posix()
+
+    def scene(self, scene_id: str) -> Scene:
+        return next(s for s in self.scenes if s.id == scene_id)
+
+    # --- import ---
+    def add_images(self, files: list[Path]) -> list[Scene]:
+        known = {self.abs_file(s) for s in self.scenes}
+        new = []
+        for f in files:
+            f = Path(f).resolve()
+            if f in known or f.suffix.lower() not in IMAGE_SUFFIXES:
+                continue
+            new.append(scene_from_image(f, self._rel(f)))
+        self.scenes.extend(new)
+        self.scenes.sort(key=lambda s: (s.captured_at or "9999", s.name))
+        return new
+
+    # --- zapis/odczyt ---
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d.pop("path")
+        return d
+
+    def save(self, path: Path | None = None) -> None:
+        if path is not None:
+            old_abs = {s.id: self.abs_file(s) for s in self.scenes}
+            self.path = Path(path).resolve()
+            for s in self.scenes:  # przelicz ścieżki względne do nowej lokalizacji
+                s.file = self._rel(old_abs[s.id])
+        assert self.path, "brak ścieżki projektu"
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        tmp.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self.path)  # zapis atomowy
+
+    @classmethod
+    def load(cls, path: Path) -> "Project":
+        d = migrate(json.loads(Path(path).read_text(encoding="utf-8")))
+        p = cls(
+            name=d["name"],
+            equipment=EquipmentProfile(**d["equipment"]),
+            scenes=[
+                Scene(**{**s, "ops": [OpEntry(**o) for o in s.get("ops", [])]}) for s in d["scenes"]
+            ],
+            schema_version=d["schema_version"],
+        )
+        p.path = Path(path).resolve()
+        return p
+
+
+# --- migracje: MIGRATIONS[n] podnosi dict z wersji n do n+1 ---
+def _v0_to_v1(d: dict) -> dict:
+    d.setdefault("equipment", asdict(EquipmentProfile()))
+    for s in d.get("scenes", []):
+        s.setdefault("floor", 0)
+        s.setdefault("ops", [])
+        s.setdefault("warnings", [])
+    return d
+
+
+MIGRATIONS = {0: _v0_to_v1}
+
+
+def migrate(d: dict) -> dict:
+    v = d.get("schema_version", 0)
+    if v > SCHEMA_VERSION:
+        raise ValueError(f"Projekt z nowszej wersji aplikacji (schemat {v} > {SCHEMA_VERSION})")
+    while v < SCHEMA_VERSION:
+        d = MIGRATIONS[v](d)
+        v += 1
+        d["schema_version"] = v
+    return d
+
+
+# --- metadane ---
+def read_capture_time(im: Image.Image) -> str | None:
+    exif = im.getexif()
+    raw = exif.get_ifd(ExifTags.IFD.Exif).get(ExifTags.Base.DateTimeOriginal) or exif.get(ExifTags.Base.DateTime)
+    if not raw:
+        return None
+    try:
+        return datetime.strptime(str(raw).strip("\x00"), "%Y:%m:%d %H:%M:%S").isoformat()
+    except ValueError:
+        return None
+
+
+_X5_NAME = re.compile(r"^(?:IMG|VID)_\d{8}_\d{6}_\d{2}_(\d+)$")
+
+
+def default_scene_name(path: Path) -> str:
+    """IMG_20261128_141152_00_024 → '024'; inne nazwy bez zmian."""
+    m = _X5_NAME.match(path.stem)
+    return m.group(1) if m else path.stem
+
+
+def scene_from_image(path: Path, rel: str) -> Scene:
+    with Image.open(path) as im:  # tylko nagłówek, bez dekodowania
+        w, h = im.size
+        t = read_capture_time(im)
+    warn = []
+    if abs(w / h - 2.0) > 0.01:
+        warn.append(f"Proporcje {w}×{h} ≠ 2:1")
+    if t is None:
+        warn.append("Brak daty wykonania w EXIF")
+    return Scene(id=uuid.uuid4().hex[:12], file=rel, name=default_scene_name(path), width=w, height=h, captured_at=t, warnings=warn)

@@ -33,7 +33,7 @@ Aplikacja na Windows, która z panoram 360 JPEG robi:
 - **Geometria:** NumPy, Shapely, trimesh, Open3D (TSDF/Poisson); mvs-texturing (BSD, opcja); eksport GLB
 - **Viewer (desktop + web):** TypeScript, Vite, Three.js, tween.js/GSAP
 - **Web assets:** pyvips (kafelki multires), tekstury WebP/KTX2
-- **Dane:** `project.json` z `schema_version` i migracjami
+- **Dane:** plik projektu `*.ylsproj` (JSON) z `schema_version` i migracjami; cache podglądów w katalogu cache użytkownika
 - **Testy:** pytest (pipeline), Playwright (viewer)
 
 ### Darmowe vs licencjonowane: brak realnej straty jakości
@@ -202,4 +202,5 @@ Obserwacje z podglądów 2000×1000:
 |---|---|
 | 0 | ✅ CI Windows zielone, artefakt `YourLittleStep-win64` |
 | 1 | ✅ viewer działa na zdjęciu X5 72 MP (podgląd 8192 px w ok. 2 s); CI zielone; test ręczny na Windows u użytkownika ✅ |
-| 2–12 | ⏳ nie rozpoczęte |
+| 2 | 🟡 projekt `.ylsproj` (JSON, `schema_version`=1, migracje, ścieżki względne, zapis atomowy), import plików/folderu (sort po EXIF), profil sprzętu, stos operacji + `exposure`, kolejka zadań w tle; 24 zdjęcia: import 0,1 s, miniatury 3,4 s; czeka na CI i test na Windows |
+| 3–12 | ⏳ nie rozpoczęte |

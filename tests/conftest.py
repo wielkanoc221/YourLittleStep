@@ -6,12 +6,16 @@ if sys.platform != "win32":
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --ignore-gpu-blocklist --enable-unsafe-swiftshader")
 
+import tempfile
+
+os.environ.setdefault("YLS_CACHE_DIR", tempfile.mkdtemp(prefix="yls-test-cache-"))
+
 import pytest
 from PIL import Image, ImageDraw
 
 
-def make_test_pano(path, w=2048, h=1024):
-    """Siatka 30° + kolorowe ćwiartki: łatwo ocenić orientację."""
+def make_test_pano(path, w=2048, h=1024, taken=None):
+    """Siatka 30° + kolorowe ćwiartki: łatwo ocenić orientację. taken: 'YYYY:MM:DD HH:MM:SS'."""
     im = Image.new("RGB", (w, h))
     d = ImageDraw.Draw(im)
     cols = [(200, 60, 60), (60, 160, 60), (60, 90, 200), (200, 180, 50)]
@@ -23,8 +27,26 @@ def make_test_pano(path, w=2048, h=1024):
     for k in range(7):
         y = k * h // 6
         d.line([0, y, w, y], fill=(255, 255, 255), width=3)
-    im.save(path, "JPEG", quality=90)
+    exif = Image.Exif()
+    if taken:
+        from PIL import ExifTags
+
+        exif.get_ifd(ExifTags.IFD.Exif)[ExifTags.Base.DateTimeOriginal] = taken
+    im.save(path, "JPEG", quality=90, exif=exif)
     return path
+
+
+@pytest.fixture
+def pano_folder(tmp_path):
+    """3 panoramy z datami w odwrotnej kolejności nazw + 1 plik nie-2:1."""
+    d = tmp_path / "shots"
+    d.mkdir()
+    make_test_pano(d / "c.jpg", 256, 128, "2026:11:28 14:10:00")
+    make_test_pano(d / "b.jpg", 256, 128, "2026:11:28 14:20:00")
+    make_test_pano(d / "a.jpg", 256, 128, "2026:11:28 14:30:00")
+    Image.new("RGB", (100, 100)).save(d / "square.jpg")
+    (d / "notes.txt").write_text("x")
+    return d
 
 
 @pytest.fixture(scope="session")
