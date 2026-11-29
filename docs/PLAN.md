@@ -1,0 +1,185 @@
+# Pano360 Studio — snapshot planu
+
+Status: **v1, 2026-11-29**. Po każdej iteracji aktualizować sekcje „Decyzje” i „Status kroków”.
+
+## 1. Cel
+Aplikacja na Windows, która z panoram 360 JPEG robi:
+- **dollhouse** (model 3D GLB),
+- **wymiarowanie** (poglądowe),
+- **wirtualny spacer**,
+- **eksport web** (statyczna strona dla klienta).
+
+## 2. Decyzje
+| Temat | Decyzja |
+|---|---|
+| Kamera | Insta360 X5, JPEG equirect 2:1 eksportowany z Insta360 Studio (poziomowanie horyzontu ON); bez `.insp` i bez SDK |
+| Zdjęcia | kilka, gęsto na pomieszczenie; stała wysokość statywu |
+| Skala | z wysokości kamery (profil sprzętu) |
+| Geometria | głównie prostokątne pomieszczenia, ale też **skosy** i **wiele kondygnacji** |
+| Dokładność | poglądowa (±5–10%) |
+| Język UI | PL; teksty przez Qt `.ts`, żeby później dodać EN |
+| Licencje | tylko komercyjnie darmowe; **bez** SuperPoint, DA V2 Base/Large i OpenMVS (AGPL) |
+| Build | GitHub Actions `windows-latest` → `.exe` + instalator |
+| Zasada | automat robi pierwszą wersję, użytkownik poprawia; edycja niedestrukcyjna |
+| Styl pracy | iteracyjnie, każdy krok testowalny; komunikacja zwięzła i techniczna |
+
+## 3. Stack
+- **Desktop:** Python 3.12, uv, PySide6, QtWebEngine; build przez PyInstaller (lub Nuitka) i Inno Setup
+- **Obraz:** OpenCV, Pillow, exiftool/piexif (XMP GPano), py360convert
+- **Maski:** Grounding DINO + SAM 2 (Apache); inpaint przez LaMa (Apache)
+- **Pozy (SfM):** COLMAP / OpenMVG (kamera sferyczna); dopasowania LightGlue + ALIKED (zapasowo DISK)
+- **Layout:** HorizonNet / LGT-Net uruchamiane przez ONNX Runtime + DirectML (fallback CPU)
+- **Głębia:** Depth Anything V2 Small, COLMAP MVS; opcja do testu: MoGe (sprawdzić licencję)
+- **Geometria:** NumPy, Shapely, trimesh, Open3D (TSDF/Poisson); mvs-texturing (BSD, opcja); eksport GLB
+- **Viewer (desktop + web):** TypeScript, Vite, Three.js, tween.js/GSAP
+- **Web assets:** pyvips (kafelki multires), tekstury WebP/KTX2
+- **Dane:** `project.json` z `schema_version` i migracjami
+- **Testy:** pytest (pipeline), Playwright (viewer)
+
+### Darmowe vs licencjonowane: brak realnej straty jakości
+| Pomijamy | Zamiennik | Różnica |
+|---|---|---|
+| SuperPoint | ALIKED (+LightGlue) | porównywalne, często równe lub lepsze |
+| DA V2 Large | DA V2 Small | słabsze detale głębi; głębia jest tylko pomocnicza (geometrię daje SfM i layout) |
+| Qt commercial | PySide6 LGPL | brak różnicy |
+
+## 4. Pipeline
+```
+JPEG 360 → import + walidacja + profil sprzętu
+        → maski (statyw, lustra, okna, szyby, TV, ludzie)
+        → SfM z maskami: pozy panoram + skala
+        → layout pomieszczeń + edycja (ściany, otwory, skosy)
+        → propagacja masek 3D (okno/lustro zaznaczone raz → wszystkie zdjęcia)
+        → geometria z obrysów + projekcja tekstur z panoram → GLB
+        → łączenie pomieszczeń i kondygnacji (schody / ręczny offset Z)
+        → spacer (hotspoty z póz) + pomiary + retusz
+        → eksport web (statyczny folder/ZIP)
+```
+
+## 5. Workflow użytkownika
+| # | Etap | Automat | Użytkownik |
+|---|---|---|---|
+| 1 | Import | walidacja, grupowanie po czasie | folder, profil sprzętu (wysokość, statyw), przypisanie do pięter |
+| 2 | Maski | statyw, lustra, okna, szyby, TV | poprawki klikiem (SAM 2) i pędzlem; wyjątki |
+| 3 | Wyrównanie | pozy i rzut pozycji | poprawa/wykluczenie źle dopasowanego zdjęcia |
+| 4 | Pomieszczenia | obrys ścian, podział na pokoje | narożniki, ściany, drzwi/okna, skosy, nazwy |
+| 5 | Dollhouse | mesh i tekstury | źródło tekstury per ściana, artefakty, wysokość sufitu |
+| 6 | Spacer | auto-hotspoty | dodawanie i usuwanie przejść, scena i kierunek startowy |
+| 7 | Pomiary | powierzchnie | wymiary, opisy, info-punkty |
+| 8 | Retusz | blur twarzy i tablic, łatka nadiru | ekspozycja, logo w nadirze |
+| 9 | Eksport | kafle, kompresja, strona | branding, jakość, hasło, moduły, format |
+
+### Wpływ użytkownika na wynik
+- **Dollhouse:**
+  - geometria: pełna edycja
+  - tekstury: źródło, jasność
+  - przezroczystość ścian, ukrywanie sufitów
+  - styl: realistyczny lub makieta
+  - rozsunięcie pięter
+  - widok startowy, auto-obrót
+- **Spacer:**
+  - sceny i przejścia
+  - start: scena i kierunek
+  - hotspoty i info-punkty
+  - typ przejścia: przelot 3D, fade lub cięcie
+  - UI: logo, kolory, menu pokoi, minimapa, przełączniki modułów
+- **Rzut 2D:** wymiary, nazwy, powierzchnie, styl, północ
+- **Eksport:** rozdzielczość, kompresja, wersja mobilna, dostęp (publiczny / hasło / wygasający link na własnym serwerze)
+
+## 6. Architektura rozszerzeń (ustalona teraz, kroki 0–2)
+1. **Niedestrukcyjność:** oryginalne JPEG są nietykalne; każda scena ma stos operacji, a render = oryginał + stos.
+2. **Wspólny interfejs operacji**, rejestrowanych przez entry points lub folder `plugins/`:
+   ```python
+   class Operation:
+       id: str
+       params_schema: dict          # UI generowane automatycznie
+       def apply(self, img, params, ctx) -> img
+   ```
+3. **Pipeline z niezależnych etapów:** każdy etap ma wejście i wyjście w `project.json` oraz cache; etapy można wymieniać i dodawać.
+4. **Wersjonowanie:** `schema_version` + migracje projektów.
+5. **Viewer modułowy:** moduły TS włączane flagami w configu eksportu.
+6. **Ciężkie obliczenia w tle:** kolejka zadań, UI nie blokuje się.
+
+**Na później (bez przebudowy):**
+- filtry: HDR, WB, denoise, LUT
+- AI: inpainting, home staging, niebo w oknach
+- dollhouse: style i oświetlenie
+- spacer: audio i wideo
+- eksport: DXF, OBJ, USDZ, wideo przelotu
+- Gaussian Splatting (gsplat) jako dodatkowy tryb widoku
+
+## 7. Dollhouse: podejście
+Brak gotowej biblioteki „dollhouse z 360”. Ok. 70% to gotowe klocki z sekcji 3, ok. 30% to własny kod:
+1. Geometria z obrysów: ściany z poligonu, cięcie skosami, otwory drzwi i okien (Shapely + trimesh).
+2. Projekcja tekstur equirect → płaszczyzna: wybór najlepszego ujęcia per ściana + blending.
+3. Widok dollhouse: cutaway ścian od strony kamery, zdejmowanie sufitu, rozsuwanie pięter.
+4. Przejście panorama ↔ dollhouse: przelot kamery do pozy i podmiana na sferę.
+
+Płaskie ściany z obrysu zamiast meshu z MVS, bo białe ściany dają w MVS dziury i falowanie. MVS i głębia służą tylko do skosów i mebli.
+
+## 8. Maski
+Lustra, szyby i okna psują SfM (fałszywe cechy), głębię (pomieszczenie „za ścianą”) i tekstury (odbicia, prześwietlenia).
+
+| Etap | Użycie maski |
+|---|---|
+| SfM | wykluczenie pikseli z cech (natywne maski COLMAP) |
+| Głębia / mesh | wykluczenie z fuzji |
+| Tekstury | okno = otwór w ścianie; lustro = płaszczyzna z teksturą ściany (inpaint) lub materiał lustrzany |
+
+**Źródło masek:**
+- auto: Grounding DINO → SAM 2, liczone na ścianach cubemapy i rzutowane na equirect
+- ręcznie: klik SAM 2 i pędzel
+- propagacja 3D: jedno zaznaczenie obsługuje wszystkie zdjęcia oraz geometrię, tekstury i rzut 2D
+
+Maski są niedestrukcyjne: `{"op":"mask","class":"mirror",...}` w stosie sceny.
+
+**Statyw: automatycznie.** Po poziomowaniu statyw jest zawsze w nadirze.
+- czapa nadiru (domyślnie 15–25°) ustawiana w profilu sprzętu
+- SAM 2 z punktem w nadirze doprecyzowuje kształt (na widoku perspektywicznym w dół)
+- wypełnienie do wyboru: inpaint (LaMa) / logo / blur / brak
+- teksturę podłogi pod statywem biorą sąsiednie zdjęcia
+- ręcznie tylko wyjątki: cień daleko od nadiru, zdjęcie z ręki lub inny statyw
+
+## 9. Kroki pracy (iteracje)
+Każdy krok ma kryterium akceptacji (DoD).
+
+| # | Krok | DoD |
+|---|---|---|
+| 0 | Repo, struktura, uv, CI Windows (pusty `.exe`) | artefakt `.exe` z Actions uruchamia się |
+| 1 | Okno PySide6 + Three.js w QWebEngine; 1 panorama | obracanie widoku na zdjęciu X5 |
+| 2 | Import wielu JPEG, walidacja, profil sprzętu, `project.json` (schema), stos operacji, kolejka zadań | zapis i odczyt projektu; testowa operacja w stosie |
+| 3 | Spacer: ręczne hotspoty, przejścia | nawigacja po mieszkaniu |
+| 3.5 | Maski: nadir/statyw auto, SAM 2 klik + pędzel, Grounding DINO auto | poprawne maski statywu, lustra i okna na danych testowych |
+| 4 | SfM z maskami: pozy + skala | pozy w metrach; podgląd chmury punktów |
+| 5 | Auto-hotspoty z póz | linki bez ręcznej pracy |
+| 6 | Layout (ONNX) + rzut 2D + edytor ścian i otworów | poligon pomieszczenia w metrach |
+| 6.5 | Propagacja masek 3D (otwory → wszystkie zdjęcia) | okno zaznaczone raz jest zamaskowane wszędzie |
+| 7 | Narzędzie miary (punkt-punkt, powierzchnia) w panoramie i na rzucie | ±5–10% względem rzeczywistości |
+| 8 | Dollhouse: geometria z obrysów, projekcja tekstur, cutaway, przejścia | widok 3D, przejście dollhouse ↔ panorama |
+| 9 | Skosy: edycja w UI, potem z głębi (DA V2 Small / COLMAP MVS / MoGe) | poprawny kształt poddasza |
+| 10 | Wiele kondygnacji | przełączanie i rozsuwanie pięter |
+| 11 | Retusz (inpaint nadiru, logo, blur twarzy i tablic) + eksport web (multires, branding, moduły) | działa z dowolnego hostingu |
+| 12 | Instalator, podpis kodu, optymalizacja | instalacja na czystym Windows |
+
+## 10. Koszty
+- Biblioteki: **0 zł**.
+- Opcjonalne:
+  - podpis kodu: Azure Trusted Signing ok. 10 $/mies. lub certyfikat OV/EV ok. 200–600 $/rok
+  - GitHub Actions dla repo prywatnego: 2000 min/mies. za darmo, minuty Windows liczone ×2
+  - hosting spacerów: statyczny, na start darmowy
+
+## 11. Otwarte kwestie
+- [x] Repo GitHub: `YourLittleStep`, prywatne
+- [ ] Przykładowe zdjęcia: 1 mieszkanie, ze skosem, lustrem i oknami; wysokość statywu; typ statywu lub kija
+- [ ] Formaty rzutu 2D: PDF / PNG / DXF
+- [ ] Hosting web: ZIP dla klienta czy własny serwer
+- [ ] Prywatność: blur, hasło
+- [ ] Minimalny sprzęt docelowy (GPU czy tylko CPU)
+- [ ] Branding w viewerze
+- [ ] Licencja wag: Grounding DINO, LaMa, MoGe (sprawdzić przed użyciem)
+
+## 12. Status kroków
+| # | Status |
+|---|---|
+| 0 | 🟡 szkielet gotowy lokalnie (testy OK na Linux); czeka na repo GitHub i build w CI |
+| 1–12 | ⏳ nie rozpoczęte |

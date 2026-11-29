@@ -1,0 +1,33 @@
+name: build-windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync
+      - run: uv run pytest -q
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: PyInstaller
+        run: uv run pyinstaller --noconfirm --windowed --name YourLittleStep --paths src src/yourlittlestep/__main__.py
+      - name: Smoke test .exe
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/YourLittleStep/YourLittleStep.exe -ArgumentList "--smoke" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YourLittleStep-win64
+          path: dist/YourLittleStep/
