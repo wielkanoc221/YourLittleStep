@@ -201,5 +201,5 @@ Obserwacje z podglądów 2000×1000:
 | # | Status |
 |---|---|
 | 0 | ✅ CI Windows zielone, artefakt `YourLittleStep-win64` |
-| 1 | ✅ viewer działa na zdjęciu X5 72 MP (podgląd 8192 px w ok. 2 s); CI zielone; test ręczny na Windows u użytkownika (opcjonalnie) |
+| 1 | ✅ viewer działa na zdjęciu X5 72 MP (podgląd 8192 px w ok. 2 s); CI zielone; test ręczny na Windows u użytkownika ✅ |
 | 2–12 | ⏳ nie rozpoczęte |
