@@ -178,8 +178,19 @@ Każdy krok ma kryterium akceptacji (DoD).
 - [ ] Branding w viewerze
 - [ ] Licencja wag: Grounding DINO, LaMa, MoGe (sprawdzić przed użyciem)
 
-## 12. Status kroków
+## 12. Dane testowe (sypialnia, 5 panoram, X5)
+Obserwacje z podglądów 2000×1000:
+- nadir: czarna rozmyta plama ok. 3–5% wysokości obrazu (niewidzialny kij), więc czapa nadiru może być mniejsza niż 15°;
+- lustra w drzwiach szafy → test masek (krok 3.5);
+- okna z matowymi roletami i matowe szyby w drzwiach → maska „glass/window”;
+- białe, gładkie ściany → mało cech dla SfM; meble i podłoga powinny wystarczyć;
+- obniżony sufit (podciąg) z łukowym przejściem w strefie wejścia → test sufitu wielopoziomowego (krok 9);
+- głębokie wnęki okienne, łóżko zasłaniające linię ściany i podłogi → test layoutu;
+- drzwi otwarte do korytarza → przyszłe połączenie pomieszczeń.
+- Oryginały (pełna rozdzielczość, EXIF) trzymamy poza Gitem w `testdata/` (`.gitignore`).
+
+## 13. Status kroków
 | # | Status |
 |---|---|
-| 0 | 🟡 szkielet gotowy lokalnie (testy OK na Linux); czeka na repo GitHub i build w CI |
+| 0 | ✅ CI Windows zielone, artefakt `YourLittleStep-win64` |
 | 1–12 | ⏳ nie rozpoczęte |
