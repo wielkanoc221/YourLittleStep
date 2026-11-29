@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import ExifTags, Image
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 PROJECT_SUFFIX = ".ylsproj"
 IMAGE_SUFFIXES = {".jpg", ".jpeg"}
 
@@ -52,6 +52,8 @@ class Project:
     scenes: list[Scene] = field(default_factory=list)
     # Wynik SfM: signature, created_at, stats, warnings, missing, points_file
     reconstruction: dict | None = None
+    # Spacer: {"start", "duplicates": {dup: rep}, "scenes": {id: {"heading_deg", "links": [...]}}, "edges"}
+    tour: dict | None = None
     schema_version: int = SCHEMA_VERSION
     path: Path | None = field(default=None, repr=False, compare=False)
 
@@ -98,8 +100,23 @@ class Project:
         for s in self.scenes:
             s.pose = poses.get(s.id)
         self.reconstruction = {k: result[k] for k in ("signature", "created_at", "stats", "warnings", "missing", "points_file")}
+        self.tour = result.get("tour")
+
+    def viewer_tour(self) -> dict:
+        """Dane spaceru dla viewera: wszystkie sceny (nazwa), linki tylko dla scen w grafie."""
+        t = self.tour or {}
+        scenes = {}
+        for s in self.scenes:
+            ts = (t.get("scenes") or {}).get(s.id, {})
+            scenes[s.id] = {"name": s.name, "heading_deg": ts.get("heading_deg", 0.0), "links": ts.get("links", [])}
+        start = t.get("start") or (self.scenes[0].id if self.scenes else None)
+        return {"start": start, "scenes": scenes}
+
+    def duplicate_of(self, scene_id: str) -> str | None:
+        return ((self.tour or {}).get("duplicates") or {}).get(scene_id)
 
     def clear_reconstruction(self) -> None:
+        self.tour = None
         self.reconstruction = None
         for s in self.scenes:
             s.pose = None
@@ -131,6 +148,7 @@ class Project:
                 Scene(**{**s, "ops": [OpEntry(**o) for o in s.get("ops", [])]}) for s in d["scenes"]
             ],
             reconstruction=d.get("reconstruction"),
+            tour=d.get("tour"),
             schema_version=d["schema_version"],
         )
         p.path = Path(path).resolve()
@@ -154,7 +172,12 @@ def _v1_to_v2(d: dict) -> dict:
     return d
 
 
-MIGRATIONS = {0: _v0_to_v1, 1: _v1_to_v2}
+def _v2_to_v3(d: dict) -> dict:
+    d.setdefault("tour", None)
+    return d
+
+
+MIGRATIONS = {0: _v0_to_v1, 1: _v1_to_v2, 2: _v2_to_v3}
 
 
 def migrate(d: dict) -> dict:

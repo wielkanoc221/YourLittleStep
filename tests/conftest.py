@@ -63,3 +63,29 @@ def qapp():
     if QApplication.instance() is None:
         register_scheme()
     return QApplication.instance() or QApplication([])
+
+
+def pump_until(cond, timeout_s=20.0):
+    """Przetwarza zdarzenia Qt aż do spełnienia warunku (limit w czasie rzeczywistym)."""
+    import time
+
+    from PySide6.QtCore import QCoreApplication
+
+    t = time.time()
+    while time.time() - t < timeout_s:
+        QCoreApplication.processEvents()
+        r = cond()
+        if r:
+            return r
+        time.sleep(0.01)
+    return None
+
+
+def js(view, expr: str, timeout_s=10.0):
+    """Wynik wyrażenia JS (JSON) z ViewerWidget; czeka na gotowość strony."""
+    import json as _json
+
+    box = {}
+    view.run_js(f"JSON.stringify({expr})", lambda v: box.update(v=v))
+    pump_until(lambda: "v" in box, timeout_s)
+    return _json.loads(box["v"]) if box.get("v") else None

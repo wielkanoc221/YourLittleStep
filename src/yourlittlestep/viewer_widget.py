@@ -1,15 +1,28 @@
-"""QWebEngineView z viewerem Three.js."""
+"""QWebEngineView z viewerem Three.js. Zdarzenia z JS: console.log("YLS:{json}")."""
 import json
 
 from PySide6.QtCore import QUrl, Signal
-from PySide6.QtWebEngineCore import QWebEngineProfile
+from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 
 from yourlittlestep.scheme import SCHEME, SchemeHandler
 
 
+class _Page(QWebEnginePage):
+    event = Signal(dict)
+
+    def javaScriptConsoleMessage(self, level, message, line, source):  # noqa: N802
+        if message.startswith("YLS:"):
+            try:
+                self.event.emit(json.loads(message[4:]))
+            except ValueError:
+                pass
+
+
 class ViewerWidget(QWebEngineView):
     ready = Signal()
+    scene_changed = Signal(str)  # użytkownik przeszedł hotspotem
+    url_needed = Signal(str)  # viewer potrzebuje panoramy sceny
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -17,10 +30,18 @@ class ViewerWidget(QWebEngineView):
         self.handler = profile.urlSchemeHandler(SCHEME) or SchemeHandler(profile)
         if profile.urlSchemeHandler(SCHEME) is None:
             profile.installUrlSchemeHandler(SCHEME, self.handler)
+        self.setPage(_Page(profile, self))
+        self.page().event.connect(self._on_event)
         self._ready = False
         self._pending: list[str] = []
         self.loadFinished.connect(self._on_loaded)
         self.load(QUrl("yls://viewer/index.html"))
+
+    def _on_event(self, e: dict):
+        if e.get("type") == "scene":
+            self.scene_changed.emit(e["id"])
+        elif e.get("type") == "need":
+            self.url_needed.emit(e["id"])
 
     def _on_loaded(self, ok: bool) -> None:
         self._ready = ok
@@ -38,7 +59,19 @@ class ViewerWidget(QWebEngineView):
         else:
             self.page().runJavaScript(js)
 
+    # --- API spaceru ---
+    def set_tour(self, tour: dict) -> None:
+        self.run_js(f"window.ylsViewer.setTour({json.dumps(tour)})")
+
+    def set_scene_url(self, scene_id: str, file_path) -> None:
+        url = self.handler.add_media(file_path)
+        self.run_js(f"window.ylsViewer.setSceneUrl({json.dumps(scene_id)}, {json.dumps(url)})")
+
+    def show_scene(self, scene_id: str) -> None:
+        self.run_js(f"window.ylsViewer.showScene({json.dumps(scene_id)}, {{keepView: true}})")
+
     def show_panorama(self, file_path) -> str:
+        """Pojedyncza panorama bez spaceru."""
         url = self.handler.add_media(file_path)
         self.run_js(f"window.ylsViewer.load({json.dumps(url)})")
         return url

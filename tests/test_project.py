@@ -88,3 +88,13 @@ def test_cli_survives_cp1252_console(monkeypatch, tmp_path):
     sfm._utf8_console()
     print("Wykrywanie cech · zdjęć ±", flush=True)
     assert "Wykrywanie".encode() in raw.getvalue()
+
+
+def test_sfm_signature_independent_of_scene_ids(pano_folder):
+    from yourlittlestep.sfm import SfmParams, signature
+
+    files = sorted(str(f) for f in pano_folder.glob("*.jpg"))
+    a = signature([(f"id{i}", f) for i, f in enumerate(files)], SfmParams())
+    b = signature([(f"other{i}", f) for i, f in enumerate(reversed(files))], SfmParams())
+    assert a == b
+    assert a != signature([(f"id{i}", f) for i, f in enumerate(files)], SfmParams(nadir_cap_deg=20))

@@ -28,6 +28,7 @@ class PlanView(QWidget):
         self.setMouseTracking(True)
         self.cams: dict[str, tuple[np.ndarray, np.ndarray, str]] = {}  # id → (xy, heading, etykieta)
         self.approx: set[str] = set()
+        self.edges: list[tuple[str, str]] = []
         self.points = np.zeros((0, 2), np.float32)
         self.selected: str | None = None
         self.view_yaw: float | None = None  # bieżący yaw viewera (°) dla wybranej sceny
@@ -53,6 +54,10 @@ class PlanView(QWidget):
         else:
             self.points = np.zeros((0, 2), np.float32)
         self.fit()
+
+    def set_edges(self, edges) -> None:
+        self.edges = [tuple(e) for e in (edges or [])]
+        self.update()
 
     def set_selected(self, scene_id: str | None) -> None:
         self.selected = scene_id
@@ -118,6 +123,14 @@ class PlanView(QWidget):
         for xy in self.points:
             q = self.to_px(xy)
             p.drawEllipse(q, r, r)
+        # przejścia spaceru
+        for a, b in self.edges:
+            if a in self.cams and b in self.cams:
+                hl = self.selected in (a, b)
+                c = QColor(CAM_SEL if hl else CAM)
+                c.setAlpha(200 if hl else 70)
+                p.setPen(QPen(c, 2.0 if hl else 1.2))
+                p.drawLine(self.to_px(self.cams[a][0]), self.to_px(self.cams[b][0]))
         # kamery
         f = QFont(self.font())
         f.setPointSizeF(8.5)

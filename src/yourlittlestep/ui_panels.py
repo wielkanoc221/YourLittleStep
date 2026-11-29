@@ -25,13 +25,15 @@ from yourlittlestep import ops as ops_mod
 from yourlittlestep.project import EquipmentProfile, OpEntry, Scene
 
 
-def scene_label(s: Scene, has_reconstruction: bool = False) -> str:
+def scene_label(s: Scene, has_reconstruction: bool = False, duplicate_of_name: str | None = None) -> str:
     t = s.captured_at[11:16] if s.captured_at else "--:--"
     warn = " ⚠" if s.warnings else ""
     if not has_reconstruction:
         pos = ""
     elif not s.pose:
         pos = "\n⚠ brak pozycji"
+    elif duplicate_of_name:
+        pos = f"\n⧉ duplikat {duplicate_of_name} (poza spacerem)"
     elif s.pose.get("confidence") == "przybliżona":
         pos = "\n≈ pozycja przybliżona"
     else:
@@ -54,13 +56,16 @@ class SceneList(QListWidget):
     has_reconstruction = False
     _thumbs: dict  # id → ścieżka miniatury (przetrwa przebudowę listy)
 
-    def set_scenes(self, scenes: list[Scene], has_reconstruction: bool = False) -> None:
+    dup_names: dict = {}
+
+    def set_scenes(self, scenes: list[Scene], has_reconstruction: bool = False, dup_names: dict | None = None) -> None:
         self.has_reconstruction = has_reconstruction
+        self.dup_names = dup_names or {}
         cur = self.current_id()
         self.blockSignals(True)
         self.clear()
         for s in scenes:
-            it = QListWidgetItem(scene_label(s, has_reconstruction))
+            it = QListWidgetItem(scene_label(s, has_reconstruction, self.dup_names.get(s.id)))
             it.setData(Qt.UserRole, s.id)
             if s.id in self._thumbs:
                 it.setIcon(QIcon(QPixmap(str(self._thumbs[s.id]))))
@@ -86,7 +91,7 @@ class SceneList(QListWidget):
     def refresh(self, s: Scene) -> None:
         it = self.item_for(s.id)
         if it:
-            it.setText(scene_label(s, self.has_reconstruction))
+            it.setText(scene_label(s, self.has_reconstruction, self.dup_names.get(s.id)))
 
     def current_id(self) -> str | None:
         it = self.currentItem()

@@ -182,7 +182,7 @@ Każdy krok ma kryterium akceptacji (DoD).
 | 2 | Import wielu JPEG, walidacja, profil sprzętu, `project.json` (schema), stos operacji, kolejka zadań | zapis i odczyt projektu; testowa operacja w stosie |
 | 3 | **Spike SfM** (skrypty, bez UI): pozy 24 panoram + chmura punktów + skala z wysokości kamery; maska nadiru auto | rzut z góry pozycji kamer zgodny ze ścieżką po mieszkaniu |
 | 4 | SfM w aplikacji (sferyczny + global, zadanie w tle, postęp, anulowanie, cache), pion, skala z profilu; wynik w projekcie | 1 klik „Przetwórz”, 24/24 pozy zapisane w `.ylsproj`; test regresji na Release `1` |
-| 5 | **Auto-spacer**: graf sąsiedztwa z póz i widoczności → hotspoty, przejścia w viewerze | nawigacja po mieszkaniu bez ręcznej pracy |
+| 5 | **Auto-spacer**: graf sąsiedztwa z póz i widoczności → hotspoty, przejścia w viewerze | nawigacja po mieszkaniu bez ręcznej pracy; po kroku 6: odfiltrowanie przejść przez ściany |
 | 6 | **Auto-layout** (+ auto-skala z drzwi, wysokość sufitu): obrys per panorama (HorizonNet/LGT-Net), grupowanie panoram w pomieszczenia, fuzja obrysów w układzie świata, drzwi i przejścia | rzut 2D mieszkania w metrach bez ręcznej pracy |
 | 7 | **Auto-dollhouse**: geometria z obrysów + projekcja tekstur z panoram, cutaway, przejście dollhouse ↔ panorama | GLB całego mieszkania automatycznie |
 | 8 | Maski luster i okien (Grounding DINO + SAM 2) wpięte w SfM i tekstury | odbicia i okna nie psują modelu |
@@ -234,5 +234,6 @@ Obserwacje z podglądów 2000×1000:
 | 1 | ✅ viewer działa na zdjęciu X5 72 MP (podgląd 8192 px w ok. 2 s); CI zielone; test ręczny na Windows u użytkownika ✅ |
 | 2 | 🟡 projekt `.ylsproj` (JSON, `schema_version`=1, migracje, ścieżki względne, zapis atomowy), import plików/folderu (sort po EXIF), profil sprzętu, stos operacji + `exposure`, kolejka zadań w tle; 24 zdjęcia: import 0,1 s, miniatury 3,4 s; CI zielone; test na Windows u użytkownika (opcjonalnie) |
 | 3 | ✅ spike SfM: 24/24 panoram (sferyczny, global), pion 0,27°, skala spójna ±1 cm, 89 s na 4 CPU; wysokość kamery z drzwi 1,29 m; szczegóły: `spike/RESULTS.md` |
-| 4 | 🟡 „Przetwórz” (F5) w aplikacji: SfM w procesie potomnym (anulowanie, odporność na crash/OOM), postęp per etap, cache rekonstrukcji (ponowne przeliczenie skali 0,2 s), pozy w `.ylsproj` (schemat v2), panel Rzut (kamery, kierunek widoku, klik → scena), kontrola spójności orientacji 0,04°; 24/24 w 140 s (4 CPU); CI: regresja na Release `1` + SfM w spakowanym .exe; czeka na CI i test na Windows |
-| 5–12 | ⏳ nie rozpoczęte |
+| 4 | 🟡 „Przetwórz” (F5) w aplikacji: SfM w procesie potomnym (anulowanie, odporność na crash/OOM), postęp per etap, cache rekonstrukcji (ponowne przeliczenie skali 0,2 s), pozy w `.ylsproj` (schemat v2), panel Rzut (kamery, kierunek widoku, klik → scena), kontrola spójności orientacji 0,04°; 24/24 w 140 s (4 CPU); CI: regresja na Release `1` + SfM w spakowanym .exe; CI zielone (Windows: 039 relokalizowane, przybliżone; .exe 7/7) |
+| 5 | 🟡 auto-spacer: duplikaty scalane (ostrzejsze zostaje), przejścia z póz + dopasowań, przycinanie kątowe 30°, gwarancja spójności; hotspoty na podłodze, przejście 0,7 s z ciągłością kierunku świata, wczytywanie wstępne sąsiadów (4096) + podmiana bieżącej na 8192; synchronizacja lista/rzut; cache SfM po zawartości plików; bramki spaceru w regresji; czeka na CI i test na Windows |
+| 6–12 | ⏳ nie rozpoczęte |

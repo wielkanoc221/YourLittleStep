@@ -52,12 +52,29 @@ def _stage_base(stage: str) -> tuple[float, float, str]:
     raise KeyError(stage)
 
 
+def file_key(path: str) -> str:
+    """Stały klucz zdjęcia z zawartości pliku (nie z id sceny) → cache działa po ponownym imporcie."""
+    st = os.stat(path)
+    return hashlib.sha1(f"{Path(path).resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
+
+
 def signature(scenes: list[tuple[str, str]], params: SfmParams) -> str:
     h = hashlib.sha1(params.signature_part().encode())
-    for sid, path in sorted(scenes):
-        st = os.stat(path)
-        h.update(f"{sid}|{Path(path).resolve()}|{st.st_size}|{st.st_mtime_ns}".encode())
+    for k in sorted(file_key(path) for _, path in scenes):
+        h.update(k.encode())
     return h.hexdigest()[:16]
+
+
+def _rekey_tour(t: dict, m: dict) -> dict:
+    g = lambda k: m.get(k, k)  # noqa: E731
+    return {
+        "start": g(t["start"]) if t.get("start") else None,
+        "duplicates": {g(a): g(b) for a, b in t["duplicates"].items()},
+        "scenes": {g(k): {**v, "links": [{**l, "to": g(l["to"])} for l in v["links"]]} for k, v in t["scenes"].items()},
+        "edges": [[g(a), g(b)] for a, b in t["edges"]],
+        "bridges": [[g(a), g(b)] for a, b in t["bridges"]],
+        "components": t["components"],
+    }
 
 
 # ---------- etapy ----------
@@ -181,6 +198,35 @@ def postprocess(cams: dict[str, tuple[np.ndarray, np.ndarray]], points: np.ndarr
         heights.append(float(pos[2]))
     Pw = to_world(Pl).astype(np.float32)
     return {"poses": poses, "points": Pw, "scale_m_per_unit": float(s), "tilt_deg": tilts, "heights_m": heights}
+
+
+def _read_pairs(work: Path, min_inliers: int = 15) -> dict[tuple[str, str], int]:
+    import pycolmap
+
+    out = {}
+    with pycolmap.Database.open(work / "database.db") as db:
+        name = {i.image_id: Path(i.name).stem for i in db.read_all_images()}
+        pair_ids, geoms = db.read_two_view_geometries()
+        for pid, g in zip(pair_ids, geoms):
+            a, b = pycolmap.pair_id_to_image_pair(pid)
+            n = len(g.inlier_matches)
+            if n >= min_inliers:
+                out[(name[a], name[b])] = n
+    return out
+
+
+def _sharpness(work: Path, ids: list[str]) -> dict[str, float]:
+    """Ostrość (wariancja krawędzi, pas wokół horyzontu) do wyboru reprezentanta duplikatów."""
+    from PIL import Image, ImageFilter, ImageStat
+
+    out = {}
+    for sid in ids:
+        f = work / "images" / f"{sid}.jpg"
+        if f.exists():
+            im = Image.open(f).convert("L").resize((1024, 512))
+            band = im.crop((0, 128, 1024, 384)).filter(ImageFilter.FIND_EDGES)
+            out[sid] = round(float(ImageStat.Stat(band).var[0]), 2)
+    return out
 
 
 HEIGHT_TOL_M = 0.30
@@ -454,6 +500,10 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     sig = signature(scenes, params)
+    # Wewnętrznie pracujemy na kluczach plików; na końcu mapujemy z powrotem na id scen.
+    key_of = {sid: file_key(path) for sid, path in scenes}
+    sid_of = {k: sid for sid, k in key_of.items()}
+    scenes = [(key_of[sid], path) for sid, path in scenes]
     _emit(progress, "prep", 0.0)
     prepare_images(scenes, work, params, lambda f: _emit(progress, "prep", f))
     rec = run_colmap(work, params, progress)
@@ -502,9 +552,25 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
         warnings.append(f"Niespójność orientacji ({pose_err:.2f}°): błąd wewnętrzny, zgłoś projekt.")
     if len(pts) < 500:
         warnings.append("Mało punktów 3D: wynik może być niestabilny.")
+    pairs = _read_pairs(work)
+    sharp = _sharpness(work, [sid for sid in order if sid in pp["poses"]])
+    from yourlittlestep.tour import build_tour
+
+    tour = build_tour(pp["poses"], pairs, sharp, order)
+    stats["tour_links"] = len(tour["edges"])
+    stats["tour_duplicates"] = len(tour["duplicates"])
+    stats["tour_components"] = tour["components"]
+    if tour["components"] > 1:
+        warnings.append(f"Spacer rozpada się na {tour['components']} części: brak połączenia między niektórymi pomieszczeniami.")
     np.savez_compressed(work / "points.npz", xyz=pp["points"])
-    result = {"signature": sig, "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "poses": pp["poses"],
-              "missing": missing, "stats": stats, "warnings": warnings, "points_file": str(work / "points.npz")}
+    g = lambda k: sid_of.get(k, k)  # noqa: E731
+    stats["uncertain"] = [g(k) for k in stats["uncertain"]]
+    stats["relocalized"] = [g(k) for k in stats["relocalized"]]
+    stats["approximate"] = [g(k) for k in stats["approximate"]]
+    result = {"signature": sig, "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+              "poses": {g(k): v for k, v in pp["poses"].items()},
+              "tour": _rekey_tour(tour, sid_of), "pairs": [[g(a), g(b), n] for (a, b), n in pairs.items()],
+              "missing": [g(k) for k in missing], "stats": stats, "warnings": warnings, "points_file": str(work / "points.npz")}
     (work / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     _emit(progress, "analysis", 1.0, "Gotowe")
     return result

@@ -57,7 +57,12 @@ class MainWindow(QMainWindow):
         self.dirty = False
 
         self.viewer = ViewerWidget(self)
+        self.viewer.scene_changed.connect(self._viewer_scene)
+        self.viewer.url_needed.connect(self._need_url)
         self.setCentralWidget(self.viewer)
+        self._syncing = False
+        self._sent_urls: dict[str, str] = {}
+        self._sent_w: dict[str, int] = {}
         self.setAcceptDrops(True)
 
         self.scene_list = SceneList()
@@ -174,9 +179,21 @@ class MainWindow(QMainWindow):
             e.ignore()
 
     # --- projekt ---
+    def _refresh_list(self):
+        names = {s.id: s.name for s in self.project.scenes}
+        dups = {d: names.get(r, r) for d, r in ((self.project.tour or {}).get("duplicates") or {}).items()}
+        self.scene_list.set_scenes(self.project.scenes, self.project.reconstruction is not None, dups)
+
+    def _push_tour(self):
+        self._sent_urls.clear()
+        self._sent_w.clear()
+        self.viewer.set_tour(self.project.viewer_tour())
+        self.plan.set_edges((self.project.tour or {}).get("edges"))
+
     def set_project(self, p: Project):
         self.project = p
-        self.scene_list.set_scenes(p.scenes, p.reconstruction is not None)
+        self._refresh_list()
+        self._push_tour()
         self._refresh_plan()
         self.panel.set_scene(None)
         self.set_dirty(False)
@@ -257,7 +274,8 @@ class MainWindow(QMainWindow):
         if not new:
             self.statusBar().showMessage("Brak nowych zdjęć do importu", 4000)
             return
-        self.scene_list.set_scenes(self.project.scenes, self.project.reconstruction is not None)
+        self._refresh_list()
+        self._push_tour()
         self._thumbnails(new)
         self.set_dirty()
         warn = sum(1 for s in new if s.warnings)
@@ -277,7 +295,46 @@ class MainWindow(QMainWindow):
         s = self.project.scene(scene_id)
         self.panel.set_scene(s)
         self.plan.set_selected(scene_id)
+        if not self._syncing:
+            self.viewer.show_scene(scene_id)
         self._render_current()
+
+    def _viewer_scene(self, scene_id: str):
+        """Przejście hotspotem w viewerze → synchronizacja listy, panelu i rzutu."""
+        if scene_id not in {s.id for s in self.project.scenes} or scene_id == self.scene_list.current_id():
+            return
+        self._syncing = True
+        try:
+            self.scene_list.select(scene_id)
+        finally:
+            self._syncing = False
+
+    def _need_url(self, scene_id: str):
+        """Viewer prosi o panoramę (np. sąsiad do wczytania wstępnego) → szybki podgląd 4096."""
+        if scene_id in self._sent_urls:
+            self.viewer.set_scene_url(scene_id, self._sent_urls[scene_id])
+            return
+        self._render(scene_id, 4096, key=f"pv4:{scene_id}")
+
+    def _render(self, scene_id: str, width: int, key: str):
+        try:
+            s = self.project.scene(scene_id)
+        except StopIteration:
+            return
+        src = self.project.abs_file(s)
+        if not src.exists():
+            return
+        ops = [type(o)(**vars(o)) for o in s.ops]
+
+        def done(path, sid=scene_id, w=width):
+            # nie cofamy jakości: 4096 nie zastępuje już wysłanego 8192
+            if w < self._sent_w.get(sid, 0):
+                return
+            self._sent_urls[sid] = str(path)
+            self._sent_w[sid] = w
+            self.viewer.set_scene_url(sid, path)
+
+        self.jobs.submit(panorama.make_preview, (src, cache_dir(), width, ops), done, key=key)
 
     def _poll_view(self):
         if self.plan.isVisible() and self.plan.selected:
@@ -322,10 +379,16 @@ class MainWindow(QMainWindow):
     def _sfm_done(self, result: dict):
         self.project.apply_reconstruction(result)
         self.set_dirty()
-        self.scene_list.set_scenes(self.project.scenes, True)
+        self._refresh_list()
+        self._push_tour()
         self._refresh_plan()
+        cur = self.scene_list.current_id()
+        if cur:
+            self.viewer.show_scene(cur)
+            self._render_current()
         st = result["stats"]
-        self._sfm_end(f"Pozycje: {st['registered']}/{st['total']} zdjęć w {st['duration_s']:.0f} s")
+        self._sfm_end(f"Pozycje: {st['registered']}/{st['total']} zdjęć w {st['duration_s']:.0f} s · "
+                      f"spacer: {st.get('tour_links', 0)} przejść, {st.get('tour_duplicates', 0)} duplikatów pominiętych")
         if result["warnings"]:
             names = [self.project.scene(i).name for i in result["missing"]]
             extra = ("\n\nBez pozycji: " + ", ".join(names)) if names else ""
@@ -348,24 +411,24 @@ class MainWindow(QMainWindow):
     def _scene_edited(self, scene_id: str, affects_render: bool):
         self.set_dirty()
         self.scene_list.refresh(self.project.scene(scene_id))
+        if not affects_render:  # zmiana nazwy → etykiety hotspotów
+            self.viewer.set_tour(self.project.viewer_tour())
         if affects_render:
             self._render_timer.start()
 
     def _render_current(self):
+        """Bieżąca scena: najpierw 4096 (szybko), potem pełne 8192 (ostrość przy zoomie)."""
         sid = self.scene_list.current_id()
         if not sid:
             return
         s = self.project.scene(sid)
-        src = self.project.abs_file(s)
-        if not src.exists():
-            self.statusBar().showMessage(f"Brak pliku: {src}", 6000)
+        if not self.project.abs_file(s).exists():
+            self.statusBar().showMessage(f"Brak pliku: {self.project.abs_file(s)}", 6000)
             return
-        ops = [type(o)(**vars(o)) for o in s.ops]  # kopia → wątek nie widzi późniejszych edycji
-        self.jobs.submit(panorama.make_preview, (src, cache_dir(), panorama.PREVIEW_MAX_W, ops),
-                         self._preview_ready, key="preview")
-
-    def _preview_ready(self, path):
-        self.viewer.show_panorama(path)
+        self._sent_urls.pop(sid, None)  # zmiana operacji → nowe podglądy
+        self._sent_w.pop(sid, None)
+        self._render(sid, 4096, key="pv4:current")
+        self._render(sid, panorama.PREVIEW_MAX_W, key="pv8:current")
 
     # --- drag & drop ---
     def dragEnterEvent(self, e):  # noqa: N802
