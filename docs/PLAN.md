@@ -1,6 +1,6 @@
 # Pano360 Studio — snapshot planu
 
-Status: **v1, 2026-11-29**. Po każdej iteracji aktualizować sekcje „Decyzje” i „Status kroków”.
+Status: **v2, 2026-11-29** (zmiana priorytetów: automatyka). Po każdej iteracji aktualizować sekcje „Decyzje” i „Status kroków”.
 
 ## 1. Cel
 Aplikacja na Windows, która z panoram 360 JPEG robi:
@@ -20,7 +20,8 @@ Aplikacja na Windows, która z panoram 360 JPEG robi:
 | Język UI | PL; teksty przez Qt `.ts`, żeby później dodać EN |
 | Licencje | tylko komercyjnie darmowe; **bez** SuperPoint, DA V2 Base/Large i OpenMVS (AGPL) |
 | Build | GitHub Actions `windows-latest` → `.exe` + instalator |
-| Zasada | automat robi pierwszą wersję, użytkownik poprawia; edycja niedestrukcyjna |
+| Zasada | **pełna automatyka**: dollhouse i spacer generują się same; ręcznie tylko adnotacje (opisy, punkty, wymiary) i opcjonalne korekty; edycja niedestrukcyjna |
+| Priorytet | od 2026-11-29: najpierw SfM → auto-spacer → auto-layout → auto-dollhouse |
 | Styl pracy | iteracyjnie, każdy krok testowalny; komunikacja zwięzła i techniczna |
 
 ## 3. Stack
@@ -148,16 +149,14 @@ Każdy krok ma kryterium akceptacji (DoD).
 | 0 | Repo, struktura, uv, CI Windows (pusty `.exe`) | artefakt `.exe` z Actions uruchamia się |
 | 1 | Okno PySide6 + Three.js w QWebEngine; 1 panorama | obracanie widoku na zdjęciu X5 |
 | 2 | Import wielu JPEG, walidacja, profil sprzętu, `project.json` (schema), stos operacji, kolejka zadań | zapis i odczyt projektu; testowa operacja w stosie |
-| 3 | Spacer: ręczne hotspoty, przejścia | nawigacja po mieszkaniu |
-| 3.5 | Maski: nadir/statyw auto, SAM 2 klik + pędzel, Grounding DINO auto | poprawne maski statywu, lustra i okna na danych testowych |
-| 4 | SfM z maskami: pozy + skala | pozy w metrach; podgląd chmury punktów |
-| 5 | Auto-hotspoty z póz | linki bez ręcznej pracy |
-| 6 | Layout (ONNX) + rzut 2D + edytor ścian i otworów | poligon pomieszczenia w metrach |
-| 6.5 | Propagacja masek 3D (otwory → wszystkie zdjęcia) | okno zaznaczone raz jest zamaskowane wszędzie |
-| 7 | Narzędzie miary (punkt-punkt, powierzchnia) w panoramie i na rzucie | ±5–10% względem rzeczywistości |
-| 8 | Dollhouse: geometria z obrysów, projekcja tekstur, cutaway, przejścia | widok 3D, przejście dollhouse ↔ panorama |
-| 9 | Skosy: edycja w UI, potem z głębi (DA V2 Small / COLMAP MVS / MoGe) | poprawny kształt poddasza |
-| 10 | Wiele kondygnacji | przełączanie i rozsuwanie pięter |
+| 3 | **Spike SfM** (skrypty, bez UI): pozy 24 panoram + chmura punktów + skala z wysokości kamery; maska nadiru auto | rzut z góry pozycji kamer zgodny ze ścieżką po mieszkaniu |
+| 4 | SfM w aplikacji (zadanie w tle, cache), wynik w projekcie | 1 klik „Przetwórz”, pozy zapisane w `.ylsproj` |
+| 5 | **Auto-spacer**: graf sąsiedztwa z póz i widoczności → hotspoty, przejścia w viewerze | nawigacja po mieszkaniu bez ręcznej pracy |
+| 6 | **Auto-layout**: obrys per panorama (HorizonNet/LGT-Net), grupowanie panoram w pomieszczenia, fuzja obrysów w układzie świata, drzwi i przejścia | rzut 2D mieszkania w metrach bez ręcznej pracy |
+| 7 | **Auto-dollhouse**: geometria z obrysów + projekcja tekstur z panoram, cutaway, przejście dollhouse ↔ panorama | GLB całego mieszkania automatycznie |
+| 8 | Maski luster i okien (Grounding DINO + SAM 2) wpięte w SfM i tekstury | odbicia i okna nie psują modelu |
+| 9 | Adnotacje: opisy, info-punkty, wymiary, nazwy pokoi (jedyna praca ręczna) | punkty widoczne w spacerze i dollhouse |
+| 10 | Korekty opcjonalne: edytor ścian i otworów, skosy, wiele kondygnacji | poprawa wyniku automatu bez utraty reszty |
 | 11 | Retusz (inpaint nadiru, logo, blur twarzy i tablic) + eksport web (multires, branding, moduły) | działa z dowolnego hostingu |
 | 12 | Instalator, podpis kodu, optymalizacja | instalacja na czystym Windows |
 
@@ -202,5 +201,5 @@ Obserwacje z podglądów 2000×1000:
 |---|---|
 | 0 | ✅ CI Windows zielone, artefakt `YourLittleStep-win64` |
 | 1 | ✅ viewer działa na zdjęciu X5 72 MP (podgląd 8192 px w ok. 2 s); CI zielone; test ręczny na Windows u użytkownika ✅ |
-| 2 | 🟡 projekt `.ylsproj` (JSON, `schema_version`=1, migracje, ścieżki względne, zapis atomowy), import plików/folderu (sort po EXIF), profil sprzętu, stos operacji + `exposure`, kolejka zadań w tle; 24 zdjęcia: import 0,1 s, miniatury 3,4 s; czeka na CI i test na Windows |
-| 3–12 | ⏳ nie rozpoczęte |
+| 2 | 🟡 projekt `.ylsproj` (JSON, `schema_version`=1, migracje, ścieżki względne, zapis atomowy), import plików/folderu (sort po EXIF), profil sprzętu, stos operacji + `exposure`, kolejka zadań w tle; 24 zdjęcia: import 0,1 s, miniatury 3,4 s; CI zielone; test na Windows u użytkownika (opcjonalnie) |
+| 3–12 | ⏳ nie rozpoczęte (kolejność zmieniona 2026-11-29: priorytet automatyka) |
