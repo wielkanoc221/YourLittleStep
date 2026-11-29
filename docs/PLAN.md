@@ -178,7 +178,15 @@ Każdy krok ma kryterium akceptacji (DoD).
 - [ ] Branding w viewerze
 - [ ] Licencja wag: Grounding DINO, LaMa, MoGe (sprawdzić przed użyciem)
 
-## 12. Dane testowe (sypialnia, 5 panoram, X5)
+## 12. Dane testowe
+**Release `1`**: 24 panoramy z X5, 11904×5952 (72 MP), ok. 16 MB/szt., 2026-11-28, godz. 14:12–14:39, ciągła ścieżka przez całe mieszkanie.
+Pobieranie: `gh api repos/wielkanoc221/YourLittleStep/releases` → assets → `testdata/raw/` (poza Gitem).
+- XMP: `ProjectionType=equirectangular`; **brak** PoseHeading/Pitch/Roll i GPS (0,0) → orientację liczymy w SfM.
+- Pomieszczenia: salon 024–027 (drzwi balkonowe), kuchnia z jadalnią 028–034, przedpokój 035–037 i 040, łazienka 038–039 (lustro, kabina szklana, płytki), sypialnia 041–047.
+- Prawie duplikaty (028/029, 030/031, 042/043) → test deduplikacji i redundancji w SfM.
+- Łukowe przejścia i nadproża (024, 034, 036, 037) → test geometrii otworów.
+
+### Sypialnia (wcześniejsze podglądy)
 Obserwacje z podglądów 2000×1000:
 - nadir: czarna rozmyta plama ok. 3–5% wysokości obrazu (niewidzialny kij), więc czapa nadiru może być mniejsza niż 15°;
 - lustra w drzwiach szafy → test masek (krok 3.5);
@@ -193,5 +201,5 @@ Obserwacje z podglądów 2000×1000:
 | # | Status |
 |---|---|
 | 0 | ✅ CI Windows zielone, artefakt `YourLittleStep-win64` |
-| 1 | 🟡 viewer Three.js w QWebEngine, schemat `yls://`, podgląd ≤8192 px, test orientacji; czeka na CI i test na zdjęciach X5 |
+| 1 | ✅ viewer działa na zdjęciu X5 72 MP (podgląd 8192 px w ok. 2 s); CI zielone; test ręczny na Windows u użytkownika (opcjonalnie) |
 | 2–12 | ⏳ nie rozpoczęte |
