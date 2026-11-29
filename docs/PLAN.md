@@ -193,4 +193,5 @@ Obserwacje z podglądów 2000×1000:
 | # | Status |
 |---|---|
 | 0 | ✅ CI Windows zielone, artefakt `YourLittleStep-win64` |
-| 1–12 | ⏳ nie rozpoczęte |
+| 1 | 🟡 viewer Three.js w QWebEngine, schemat `yls://`, podgląd ≤8192 px, test orientacji; czeka na CI i test na zdjęciach X5 |
+| 2–12 | ⏳ nie rozpoczęte |

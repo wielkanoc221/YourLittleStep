@@ -9,24 +9,32 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      QTWEBENGINE_CHROMIUM_FLAGS: --ignore-gpu-blocklist --enable-unsafe-swiftshader
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: viewer/package-lock.json
+      - name: Build viewer
+        working-directory: viewer
+        run: |
+          npm ci
+          npm run build
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
       - run: uv sync
       - run: uv run pytest -q
-        env:
-          QT_QPA_PLATFORM: offscreen
       - name: PyInstaller
-        run: uv run pyinstaller --noconfirm --windowed --name YourLittleStep --paths src src/yourlittlestep/__main__.py
+        run: uv run pyinstaller --noconfirm --windowed --name YourLittleStep --paths src --add-data "src/yourlittlestep/viewer_dist:yourlittlestep/viewer_dist" src/yourlittlestep/__main__.py
       - name: Smoke test .exe
         shell: pwsh
         run: |
           $p = Start-Process dist/YourLittleStep/YourLittleStep.exe -ArgumentList "--smoke" -PassThru -Wait
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
-        env:
-          QT_QPA_PLATFORM: offscreen
       - uses: actions/upload-artifact@v4
         with:
           name: YourLittleStep-win64
