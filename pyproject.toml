@@ -10,6 +10,13 @@ yourlittlestep = "yourlittlestep.app:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "pyinstaller>=6.11"]
+spike = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "opencv-python-headless>=5.1.0.95",
+    "pycolmap>=4.2.1",
+    "scipy>=1.18.1",
+]
 
 [build-system]
 requires = ["hatchling"]
