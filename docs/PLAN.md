@@ -24,6 +24,37 @@ Aplikacja na Windows, która z panoram 360 JPEG robi:
 | Priorytet | od 2026-11-29: najpierw SfM → auto-spacer → auto-layout → auto-dollhouse |
 | Styl pracy | iteracyjnie, każdy krok testowalny; komunikacja zwięzła i techniczna |
 
+## 2a. Standard jakości: premium (wymagania mierzalne)
+Każdy krok przechodzi te bramki, zanim zostanie oznaczony ✅.
+
+**Płynność**
+- viewer i dollhouse: **60 fps** na zintegrowanym GPU (Intel Iris Xe / UHD 7xx) w 1080p, 30 fps na mobile; mierzone automatycznie w testach
+- pierwsza klatka spaceru w web < 2 s na łączu 20 Mb/s (niska rozdzielczość od razu, potem doczytywanie kafli multires)
+- przejście między scenami: przelot kamery 3D ok. 600–800 ms, ease-in-out, bez czarnej klatki i bez „mrugnięcia” tekstury (preload sąsiadów)
+- UI nigdy nie blokuje się > 100 ms; każda ciężka praca w tle z postępem i możliwością anulowania
+
+**Bez skaz w obrazie**
+- ostrość: kafle multires do pełnych 11904 px przy zoomie; mipmapy, filtrowanie anizotropowe
+- brak szwów na łączeniach kafli i na biegunach; nadir zawsze zamaskowany (logo lub inpaint)
+- dollhouse: brak dziur, Z-fightingu i rozciągniętych tekstur; okna i lustra obsłużone; spójna ekspozycja między ścianami
+- zarządzanie kolorem: sRGB end-to-end, bez przesunięć tonalnych między desktopem a web
+
+**Niezawodność**
+- pipeline wznawialny po przerwaniu (cache etapów), deterministyczny wynik
+- automat zawsze ocenia własną pewność; przy niskiej pewności czytelny komunikat zamiast cichego złego wyniku
+- zero crashy: każdy wyjątek przechwycony i zalogowany, czytelny komunikat PL; log do pliku dla wsparcia
+- regresja jakości: zestaw referencyjny (Release `1` + kolejne mieszkania) z metrykami (błąd poz, błąd wymiarów, fps), uruchamiany w CI
+
+**Wygląd i UX**
+- spójny design system: ciemny motyw, jedna typografia, siatka 8 px, ikony SVG, animacje 150–250 ms
+- viewer web: minimalistyczny, bez elementów „technicznych”; branding klienta; pełna obsługa dotyku, pinch-zoom, gyro na mobile
+- dostępność: kontrast WCAG AA, obsługa klawiatury
+- teksty PL bez anglicyzmów, spójna terminologia
+
+**Wydanie**
+- podpisany instalator, auto-update, ikona, ekran startowy
+- testy na realnych GPU (NVIDIA, AMD, Intel) przed każdym wydaniem
+
 ## 3. Stack
 - **Desktop:** Python 3.12, uv, PySide6, QtWebEngine; build przez PyInstaller (lub Nuitka) i Inno Setup
 - **Obraz:** OpenCV, Pillow, exiftool/piexif (XMP GPano), py360convert
