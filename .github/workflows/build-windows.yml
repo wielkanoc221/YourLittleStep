@@ -44,6 +44,15 @@ jobs:
         run: |
           uv run python -m yourlittlestep.sfm testdata/raw sfm_out.json --height 1.29 --work sfm_work
           uv run python tests/regression/check_sfm.py sfm_out.json
+      - name: Wynik regresji (artefakt)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sfm-regression
+          path: |
+            sfm_out.json
+            exe_out.json
+          if-no-files-found: ignore
 
       - name: PyInstaller
         run: uv run pyinstaller --noconfirm --windowed --name YourLittleStep --paths src --collect-all pycolmap --add-data "src/yourlittlestep/viewer_dist:yourlittlestep/viewer_dist" src/yourlittlestep/__main__.py

@@ -183,6 +183,25 @@ def postprocess(cams: dict[str, tuple[np.ndarray, np.ndarray]], points: np.ndarr
     return {"poses": poses, "points": Pw, "scale_m_per_unit": float(s), "tilt_deg": tilts, "heights_m": heights}
 
 
+HEIGHT_TOL_M = 0.30
+
+
+def _reject_outliers(pp: dict) -> list[str]:
+    """Kamery z wysokością odstającą od mediany (ten sam statyw!) → bez pozy. Zwraca ich id."""
+    ids = list(pp["poses"])
+    h = np.array([pp["poses"][i]["position"][2] for i in ids])
+    if len(h) < 3:
+        return []
+    med = float(np.median(h))
+    bad = [i for i, z in zip(ids, h) if abs(z - med) > HEIGHT_TOL_M]
+    keep = [k for k, i in enumerate(ids) if i not in bad]
+    for i in bad:
+        del pp["poses"][i]
+    pp["heights_m"] = [pp["heights_m"][k] for k in keep]
+    pp["tilt_deg"] = [pp["tilt_deg"][k] for k in keep]
+    return bad
+
+
 def _pose_check(rec, pp: dict, pid_index: dict) -> float:
     """Mediana błędu kątowego [°]: kierunek do punktu z pozy (konwencja viewera) vs piksel obserwacji."""
     from yourlittlestep.geometry import yaw_pitch_in_pano
@@ -232,8 +251,13 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
     order = [sid for sid, _ in scenes]
     pp = postprocess(cams, pts, order, params.camera_height_m)
     pose_err = _pose_check(rec, pp, {pid: k for k, pid in enumerate(pid_list)})
+    uncertain = _reject_outliers(pp)
 
     missing = [sid for sid in order if sid not in pp["poses"]]
+    if uncertain:
+        warnings_pre = [f"Niepewna pozycja {len(uncertain)} zdjęć: pominięte."]
+    else:
+        warnings_pre = []
     heights = np.array(pp["heights_m"])
     tilts = np.array(pp["tilt_deg"])
     stats = {
@@ -243,9 +267,10 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
         "height_std_cm": round(float(heights.std() * 100), 1),
         "pose_check_deg": round(pose_err, 3),
         "duration_s": round(time.time() - t0, 1), "camera_height_m": params.camera_height_m,
+        "uncertain": uncertain,
     }
-    warnings = []
-    if missing:
+    warnings = list(warnings_pre)
+    if missing and len(missing) > len(uncertain):
         warnings.append(f"Nie udało się ustawić {len(missing)} z {len(order)} zdjęć.")
     if stats["tilt_max_deg"] > 3:
         warnings.append(f"Duże odchylenie od pionu ({stats['tilt_max_deg']}°): sprawdź poziomowanie horyzontu.")

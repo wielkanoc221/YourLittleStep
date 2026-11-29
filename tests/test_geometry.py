@@ -65,3 +65,13 @@ def test_heading_and_yaw_to_target():
     assert abs(yaw - 90) < 1e-6 and abs(pitch) < 1e-6
     yaw, pitch = yaw_pitch_in_pano(R, [0, 0, 1.3], [1, 0, 0.3])  # na wprost, 45° w dół
     assert abs(yaw) < 1e-6 and abs(pitch + 45) < 1e-6
+
+
+def test_outlier_height_rejected():
+    from yourlittlestep.sfm import _reject_outliers
+
+    eye = np.eye(3).tolist()
+    pp = {"poses": {f"s{i}": {"position": [i, 0, z], "rotation": eye} for i, z in enumerate([1.29, 1.30, 1.28, 2759.0, 1.31])},
+          "heights_m": [1.29, 1.30, 1.28, 2759.0, 1.31], "tilt_deg": [0.1] * 5}
+    assert _reject_outliers(pp) == ["s3"]
+    assert "s3" not in pp["poses"] and len(pp["heights_m"]) == 4 and max(pp["heights_m"]) < 1.4
