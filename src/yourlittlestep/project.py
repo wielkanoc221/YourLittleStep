@@ -108,7 +108,13 @@ class Project:
         scenes = {}
         for s in self.scenes:
             ts = (t.get("scenes") or {}).get(s.id, {})
-            scenes[s.id] = {"name": s.name, "heading_deg": ts.get("heading_deg", 0.0), "links": ts.get("links", [])}
+            sc = {"name": s.name, "heading_deg": ts.get("heading_deg", 0.0), "links": ts.get("links", [])}
+            if s.pose:
+                sc["position"] = s.pose["position"]
+                sc["rotation"] = s.pose["rotation"]
+                if s.pose.get("radius"):
+                    sc["radius"] = s.pose["radius"]
+            scenes[s.id] = sc
         start = t.get("start") or (self.scenes[0].id if self.scenes else None)
         return {"start": start, "scenes": scenes}
 

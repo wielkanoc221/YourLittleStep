@@ -1,35 +1,81 @@
 import * as THREE from "three";
 
 export type ViewerState = { status: "idle" | "loading" | "loaded" | "error"; error?: string; url?: string; scene?: string };
-
-export type TourLink = { to: string; yaw: number; pitch: number; distance: number; vec: [number, number, number] };
-export type TourScene = { name?: string; heading_deg: number; links: TourLink[]; url?: string };
+export type TourLink = { to: string; distance: number; yaw?: number; pitch?: number; vec?: [number, number, number] };
+export type TourScene = {
+  name?: string;
+  heading_deg: number;
+  position?: [number, number, number]; // świat [m], z = wysokość obiektywu
+  rotation?: number[][]; // świat ← panorama (3×3)
+  radius?: number; // promień bryły zastępczej (ściany) [m]
+  ceiling?: number; // wysokość sufitu [m]
+  links: TourLink[];
+  url?: string;
+};
 export type Tour = { start: string | null; scenes: Record<string, TourScene> };
 
-const BASE_ROT = -Math.PI / 2; // u=0.5 → -Z (konwencja: geometry.py)
-const SPHERE_R = 10;
-const TRANSITION_MS = 700;
-
-const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const SEG_U = 256, SEG_V = 128;
+const DEFAULT_H = 1.3, DEFAULT_R = 2.8, DEFAULT_CEIL = 2.6;
 const rad = THREE.MathUtils.degToRad;
 const deg = THREE.MathUtils.radToDeg;
+const clamp = THREE.MathUtils.clamp;
+const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const easeOut = (t: number) => 1 - Math.pow(1 - t, 3);
+const smooth = (a: number, b: number, t: number) => { const x = clamp((t - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
+const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
-/** Panorama w ramce sceny → współrzędne three: pano (x prawo, y przód, z góra) → three (x, z, -y). */
-const panoToThree = (v: [number, number, number]) => new THREE.Vector3(v[0], v[2], -v[1]);
+/** Świat (x, y, z↑) → three (x, z, −y). Ta sama zamiana dla ramki panoramy. */
+const S = new THREE.Matrix4().set(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1);
+const toThree = (v: number[]) => new THREE.Vector3(v[0], v[2], -v[1]);
 
-function makeSphere() {
-  const geo = new THREE.SphereGeometry(SPHERE_R, 128, 64);
-  geo.scale(-1, 1, 1);
-  const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0x222222, transparent: true, depthWrite: false }));
-  m.rotation.y = BASE_ROT;
-  return m;
+/** Bryła zastępcza: podłoga (z = −h), sufit, walec ścian o promieniu R wokół środka c (xy, ramka panoramy). */
+function proxyGeometry(h: number, R: number, ceil: number, c: [number, number] = [0, 0]): THREE.BufferGeometry {
+  const cc = c[0] * c[0] + c[1] * c[1];
+  R = Math.max(R, Math.sqrt(cc) + 0.3); // kamera zawsze wewnątrz walca
+  const pos = new Float32Array((SEG_U + 1) * (SEG_V + 1) * 3);
+  const uv = new Float32Array((SEG_U + 1) * (SEG_V + 1) * 2);
+  let k = 0;
+  for (let j = 0; j <= SEG_V; j++) {
+    const pitch = Math.PI / 2 - (Math.PI * j) / SEG_V;
+    const sp = Math.sin(pitch), cp = Math.cos(pitch);
+    for (let i = 0; i <= SEG_U; i++) {
+      const u = i / SEG_U;
+      const yaw = (u - 0.5) * 2 * Math.PI;
+      const d = [Math.sin(yaw) * cp, Math.cos(yaw) * cp, sp]; // pano: x prawo, y przód, z góra
+      // promień z kamery (0) do walca o środku c: |t·d_xy − c| = R
+      const dd = d[0] * d[0] + d[1] * d[1];
+      let t = 1e6;
+      if (dd > 1e-12) {
+        const b = d[0] * c[0] + d[1] * c[1];
+        t = (b + Math.sqrt(Math.max(0, b * b - dd * (cc - R * R)))) / dd;
+      }
+      if (sp < -1e-6) t = Math.min(t, h / -sp);
+      else if (sp > 1e-6 && ceil > h) t = Math.min(t, (ceil - h) / sp);
+      pos[k * 3] = d[0] * t;
+      pos[k * 3 + 1] = d[2] * t;
+      pos[k * 3 + 2] = -d[1] * t;
+      uv[k * 2] = u;
+      uv[k * 2 + 1] = 1 - j / SEG_V;
+      k++;
+    }
+  }
+  const idx: number[] = [];
+  for (let j = 0; j < SEG_V; j++)
+    for (let i = 0; i < SEG_U; i++) {
+      const a = j * (SEG_U + 1) + i, b = a + 1, c = a + SEG_U + 1, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  return g;
 }
 
 function makeHotspotTexture(): THREE.Texture {
   const c = document.createElement("canvas");
   c.width = c.height = 256;
   const g = c.getContext("2d")!;
-  g.clearRect(0, 0, 256, 256);
   const grad = g.createRadialGradient(128, 128, 0, 128, 128, 128);
   grad.addColorStop(0, "rgba(255,255,255,0.16)");
   grad.addColorStop(0.78, "rgba(255,255,255,0.16)");
@@ -46,42 +92,43 @@ function makeHotspotTexture(): THREE.Texture {
   return t;
 }
 
-/** Viewer panoramy + spacer: hotspoty na podłodze, przejścia z ciągłością kierunku. */
+type Node = { id: string; group: THREE.Group; mesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>; key: string };
+
+/** Jeden świat 3D: każda panorama to bryła w swojej pozie; kamera porusza się między nimi. */
 export class PanoViewer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
   readonly camera: THREE.PerspectiveCamera;
   readonly state: ViewerState = { status: "idle" };
-  yaw = 0; // rad, w ramce bieżącej panoramy
-  pitch = 0;
   onEvent?: (e: Record<string, unknown>) => void;
 
-  private cur = makeSphere();
-  private next = makeSphere();
-  private hotspots = new THREE.Group();
-  private hsTex = makeHotspotTexture();
+  az = 0; // azymut widoku w świecie (rad, od +Y zgodnie z ruchem wskazówek)
+  pitch = 0;
+  private eye = new THREE.Vector3(0, DEFAULT_H, 0);
   private tour: Tour = { start: null, scenes: {} };
   private sceneId: string | null = null;
+  private nodes = new Map<string, Node>();
   private textures = new Map<string, { url: string; tex: THREE.Texture }>();
   private loading = new Map<string, Promise<THREE.Texture>>();
-  private anim: { t0: number; from: { yaw: number; pitch: number; fov: number }; to: { yaw: number; pitch: number; fov: number }; done: () => void } | null = null;
+  private hotspots = new THREE.Group();
+  private hsTex = makeHotspotTexture();
   private raycaster = new THREE.Raycaster();
   private pointer = new THREE.Vector2();
   private hover: THREE.Object3D | null = null;
   private label: HTMLDivElement;
   private baseFov = 75;
   private busy = false;
+  motion: { t: number } | null = null; // postęp ruchu (testy)
+  private tasks: ((now: number) => boolean)[] = []; // animacje: zwracają true po zakończeniu
 
   constructor(private el: HTMLElement, private onState?: (s: ViewerState) => void) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(window.devicePixelRatio);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     el.appendChild(this.renderer.domElement);
-    this.camera = new THREE.PerspectiveCamera(this.baseFov, 1, 0.05, 100);
-    this.next.visible = false;
-    this.next.renderOrder = 1;
-    this.hotspots.renderOrder = 2;
-    this.scene.add(this.cur, this.next, this.hotspots);
+    this.camera = new THREE.PerspectiveCamera(this.baseFov, 1, 0.02, 200);
+    this.hotspots.renderOrder = 10;
+    this.scene.add(this.hotspots);
     this.label = document.createElement("div");
     this.label.className = "yls-label";
     el.appendChild(this.label);
@@ -93,26 +140,33 @@ export class PanoViewer {
 
   // ---------- API ----------
   setTour(tour: Tour) {
+    const old = this.tour.scenes;
     this.tour = tour;
-    for (const [id, s] of Object.entries(tour.scenes)) if (s.url) this.setSceneUrl(id, s.url);
-    if (this.sceneId && tour.scenes[this.sceneId]) this.buildHotspots();
-    else this.clearHotspots();
+    for (const [id, s] of Object.entries(tour.scenes)) {
+      if (!s.url && old[id]?.url) s.url = old[id].url; // zachowaj znane adresy
+      const n = this.nodes.get(id);
+      if (n && n.key !== this.nodeKey(id)) this.dropNode(id); // zmiana pozy → przebuduj bryłę
+    }
+    if (this.sceneId && tour.scenes[this.sceneId]) {
+      this.placeCamera(this.sceneId);
+      this.node(this.sceneId);
+      this.buildHotspots();
+    } else this.clearHotspots();
   }
 
   setSceneUrl(id: string, url: string) {
     const s = this.tour.scenes[id] ?? (this.tour.scenes[id] = { heading_deg: 0, links: [] });
-    const changed = s.url !== url;
+    if (s.url === url) return;
     s.url = url;
-    if (changed && this.textures.get(id)?.url !== url && id === this.sceneId && !this.busy) {
-      if (this.state.status === "loaded") void this.upgrade(id, url);
-      else void this.showScene(id, { keepView: true, fadeMs: 150 });
-    }
+    if (id !== this.sceneId || this.busy) return;
+    if (this.state.status === "loaded") void this.upgrade(id, url);
+    else void this.showScene(id, { keepView: true, fadeMs: 150 });
   }
 
-  /** Pokazuje scenę bez przelotu (wybór z listy). */
   async showScene(id: string, opts: { yaw?: number; pitch?: number; keepView?: boolean; fadeMs?: number } = {}) {
     const s = this.tour.scenes[id];
     if (!s) return;
+    const prev = this.sceneId;
     if (!s.url) {
       this.sceneId = id;
       this.setState({ status: "loading", scene: id });
@@ -127,61 +181,94 @@ export class PanoViewer {
       this.setState({ status: "error", url: s.url, scene: id, error: String((e as Event)?.type ?? e) });
       return;
     }
-    const prev = this.sceneId;
+    if (this.busy) return;
+    const yawKeep = this.relYaw();
     this.sceneId = id;
+    this.placeCamera(id);
     if (!opts.keepView || prev !== id) {
-      this.yaw = rad(opts.yaw ?? 0);
-      this.pitch = rad(opts.pitch ?? 0);
+      this.az = rad(s.heading_deg + (opts.yaw ?? (opts.keepView ? deg(yawKeep) : 0)));
+      this.pitch = rad(opts.pitch ?? (opts.keepView ? deg(this.pitch) : 0));
     }
-    await this.crossfade(tex, 0, opts.fadeMs ?? 250);
+    const n = this.node(id);
+    n.mesh.material.map = tex;
+    n.mesh.material.color.set(0xffffff);
+    n.mesh.material.needsUpdate = true;
+    await this.fadeTo(id, opts.fadeMs ?? 250);
     this.buildHotspots();
     this.setState({ status: "loaded", url: s.url, scene: id });
     if (prev !== id) this.emit({ type: "scene", id });
     this.preloadNeighbors();
   }
 
-  /** Podmiana tekstury bieżącej sceny (np. 4096 → 8192 lub nowe operacje) bez komunikatu „Wczytywanie”. */
-  private async upgrade(id: string, url: string) {
-    try {
-      const tex = await this.texture(id);
-      if (this.sceneId !== id || this.tour.scenes[id]?.url !== url || this.busy) return;
-      await this.crossfade(tex, this.cur.rotation.y - BASE_ROT, 180);
-      this.setState({ status: "loaded", url, scene: id });
-    } catch {
-      /* zostaje dotychczasowa tekstura */
-    }
-  }
-
-  /** Przejście hotspotem: obrót w stronę celu + zoom + przenikanie, kierunek świata zachowany. */
+  /** Przejście: kamera idzie do celu i jednocześnie obraca się w kierunku marszu; obraz przenika w trakcie ruchu. */
   async goTo(link: TourLink) {
     if (this.busy || !this.sceneId) return;
-    const from = this.tour.scenes[this.sceneId], to = this.tour.scenes[link.to];
-    if (!to) return;
-    if (!to.url) {
+    const A = this.tour.scenes[this.sceneId], B = this.tour.scenes[link.to];
+    if (!B) return;
+    if (!B.url) {
       this.emit({ type: "need", id: link.to });
       return;
     }
     this.busy = true;
-    this.clearHotspots();
+    this.hover = null;
+    this.label.style.opacity = "0";
     try {
-      const texP = this.texture(link.to);
-      // 1) obrót w stronę hotspotu (zachowując część obecnego widoku) + zoom
-      const targetYaw = this.nearestAngle(this.yaw, rad(link.yaw));
-      const look = { yaw: this.yaw + (targetYaw - this.yaw) * 0.85, pitch: THREE.MathUtils.lerp(this.pitch, Math.max(rad(link.pitch) * 0.35, -0.35), 0.8) };
-      const zoomFov = Math.max(30, this.camera.fov - 22);
-      const [tex] = await Promise.all([texP, this.animate({ yaw: look.yaw, pitch: look.pitch, fov: (this.camera.fov + zoomFov) / 2 }, TRANSITION_MS * 0.45)]);
-      // 2) przenikanie do nowej sceny w tym samym kierunku świata
-      const dHead = from.heading_deg - to.heading_deg; // stopnie: yaw_B = yaw_A + head_A − head_B
-      const fade = this.crossfade(tex, rad(dHead), TRANSITION_MS * 0.55);
-      const zoom = this.animate({ yaw: look.yaw, pitch: look.pitch, fov: zoomFov }, TRANSITION_MS * 0.55);
-      await Promise.all([fade, zoom]);
-      // 3) nowa scena jako bieżąca: yaw w jej ramce, powrót FOV
-      this.yaw = look.yaw + rad(dHead);
+      const tex = await this.texture(link.to);
+      const pa = A.position ?? [0, 0, DEFAULT_H], pb = B.position ?? pa;
+      const dist0 = Math.hypot(pb[0] - pa[0], pb[1] - pa[1]);
+      const shared = { center: [(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2], R: Math.max(((A.radius ?? DEFAULT_R) + (B.radius ?? DEFAULT_R)) / 2, dist0 / 2 + 1.0) };
+      this.node(this.sceneId, shared);
+      const nb = this.node(link.to, shared);
+      nb.mesh.material.map = tex;
+      nb.mesh.material.color.set(0xffffff);
+      nb.mesh.material.needsUpdate = true;
+      nb.mesh.material.opacity = 0;
+      nb.group.visible = true;
+      nb.mesh.renderOrder = 2;
+      const na = this.node(this.sceneId);
+      na.mesh.renderOrder = 1;
+
+      const p0 = this.eye.clone(), p1 = this.eyeOf(link.to);
+      const dxw = (B.position?.[0] ?? 0) - (A.position?.[0] ?? 0), dyw = (B.position?.[1] ?? 0) - (A.position?.[1] ?? 0);
+      const dist = Math.hypot(dxw, dyw);
+      const azTravel = dist > 0.05 ? Math.atan2(dxw, dyw) : this.az;
+      const az0 = this.az, pitch0 = this.pitch;
+      const dAz = wrap(azTravel - az0);
+      const turn = Math.abs(dAz);
+      // czas: dłuższy dla dalszych celów i dużych obrotów
+      const T = clamp(650 + dist * 280 + turn * 180, 800, 1700);
+      this.fadeHotspots(0, 180);
+      await new Promise<void>((done) => {
+        const t0 = performance.now();
+        this.tasks.push((now) => {
+          const t = clamp((now - t0) / T, 0, 1);
+          // obrót prowadzi (kończy się wcześniej), ruch płynnie startuje i hamuje
+          const r = easeOut(clamp(t / 0.7, 0, 1));
+          this.az = az0 + dAz * r;
+          this.pitch = pitch0 + (rad(-4) - pitch0) * r;
+          const m = smooth(0.08, 1.0, t);
+          this.eye.lerpVectors(p0, p1, m);
+          this.motion = { t: m };
+          nb.mesh.material.opacity = smooth(0.3, 0.75, t);
+          if (t >= 1) {
+            done();
+            return true;
+          }
+          return false;
+        });
+      });
+      this.motion = null;
+      // zamiana sceny; z punktu B każda bryła daje ten sam obraz → powrót do własnej bez „przeskoku”
+      const prevId = this.sceneId;
       this.sceneId = link.to;
-      this.cur.rotation.y = BASE_ROT;
-      await this.animate({ yaw: this.yaw, pitch: this.pitch, fov: this.baseFov }, 260);
+      this.showOnly(link.to);
+      this.node(link.to);
+      this.node(prevId);
+      nb.mesh.material.opacity = 1;
+      void prevId;
       this.buildHotspots();
-      this.setState({ status: "loaded", url: to.url, scene: link.to });
+      this.fadeHotspots(1, 250);
+      this.setState({ status: "loaded", url: B.url, scene: link.to });
       this.emit({ type: "scene", id: link.to });
       this.preloadNeighbors();
     } catch (e) {
@@ -192,27 +279,25 @@ export class PanoViewer {
   }
 
   setView(yawDeg: number, pitchDeg: number, fovDeg?: number) {
-    this.yaw = rad(yawDeg);
-    this.pitch = THREE.MathUtils.clamp(rad(pitchDeg), -1.55, 1.55);
-    if (fovDeg) this.camera.fov = this.baseFov = THREE.MathUtils.clamp(fovDeg, 20, 110);
+    this.az = rad(this.heading() + yawDeg);
+    this.pitch = clamp(rad(pitchDeg), -1.55, 1.55);
+    if (fovDeg) this.camera.fov = this.baseFov = clamp(fovDeg, 20, 110);
     this.camera.updateProjectionMatrix();
   }
 
   getView() {
-    return { yaw: deg(this.yaw), pitch: deg(this.pitch), fov: this.camera.fov, scene: this.sceneId };
+    return { yaw: deg(this.relYaw()), pitch: deg(this.pitch), fov: this.camera.fov, scene: this.sceneId };
   }
 
-  /** Lista hotspotów bieżącej sceny z pozycją na ekranie (testy, automatyzacja). */
   hotspotScreen() {
-    this.camera.updateMatrixWorld();
+    this.updateCamera();
     return this.hotspots.children.map((h) => {
-      const p = h.position.clone().project(this.camera);
+      const p = h.getWorldPosition(new THREE.Vector3()).project(this.camera);
       const visible = p.z < 1 && Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1;
-      return { to: (h.userData.link as TourLink).to, x: (p.x + 1) / 2 * this.el.clientWidth, y: (1 - p.y) / 2 * this.el.clientHeight, visible };
+      return { to: (h.userData.link as TourLink).to, x: ((p.x + 1) / 2) * this.el.clientWidth, y: ((1 - p.y) / 2) * this.el.clientHeight, visible };
     });
   }
 
-  /** Pojedyncza panorama bez spaceru (zgodność wstecz). */
   async load(url: string) {
     this.setTour({ start: "_single", scenes: { _single: { heading_deg: 0, links: [], url } } });
     await this.showScene("_single", { keepView: true, fadeMs: 0 });
@@ -226,7 +311,146 @@ export class PanoViewer {
     return [px[0], px[1], px[2]];
   }
 
-  // ---------- wewnętrzne ----------
+  // ---------- sceny i bryły ----------
+  private heading() {
+    return this.sceneId ? this.tour.scenes[this.sceneId]?.heading_deg ?? 0 : 0;
+  }
+
+  private relYaw() {
+    return wrap(this.az - rad(this.heading()));
+  }
+
+  private eyeOf(id: string) {
+    const p = this.tour.scenes[id]?.position ?? [0, 0, DEFAULT_H];
+    return toThree(p);
+  }
+
+  private placeCamera(id: string) {
+    this.eye.copy(this.eyeOf(id));
+  }
+
+  private nodeKey(id: string, shared?: { center: number[]; R: number }) {
+    const s = this.tour.scenes[id];
+    return JSON.stringify([s.position, s.rotation, s.radius, s.ceiling, shared ?? null]);
+  }
+
+  /** shared: wspólna bryła na czas przejścia (środek w świecie + promień) → obie panoramy na tej samej powierzchni. */
+  private node(id: string, shared?: { center: number[]; R: number }): Node {
+    const key = this.nodeKey(id, shared);
+    let n = this.nodes.get(id);
+    if (n && n.key === key) return n;
+    const s = this.tour.scenes[id];
+    const h = s.position?.[2] ?? DEFAULT_H;
+    let c: [number, number] = [0, 0];
+    let Rr = s.radius ?? DEFAULT_R;
+    if (shared && s.position && s.rotation) {
+      const R0 = s.rotation;
+      const dw = [shared.center[0] - s.position[0], shared.center[1] - s.position[1], 0];
+      // świat → ramka panoramy: Rᵀ·dw
+      c = [R0[0][0] * dw[0] + R0[1][0] * dw[1], R0[0][1] * dw[0] + R0[1][1] * dw[1]];
+      Rr = shared.R;
+    }
+    const geo = proxyGeometry(h, Rr, s.ceiling ?? DEFAULT_CEIL, c);
+    if (n) {
+      // ta sama scena, nowa bryła: podmieniamy geometrię (tekstura i widoczność zostają)
+      n.mesh.geometry.dispose();
+      n.mesh.geometry = geo;
+      n.key = key;
+      return n;
+    }
+    const mat = new THREE.MeshBasicMaterial({ color: 0x222222, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(geo, mat);
+    const group = new THREE.Group();
+    group.add(mesh);
+    // macierz: S · [R_wp | p] · Sᵀ
+    const R = s.rotation ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const p = s.position ?? [0, 0, DEFAULT_H];
+    const M = new THREE.Matrix4().set(R[0][0], R[0][1], R[0][2], p[0], R[1][0], R[1][1], R[1][2], p[1], R[2][0], R[2][1], R[2][2], p[2], 0, 0, 0, 1);
+    const St = S.clone().transpose();
+    group.matrixAutoUpdate = false;
+    group.matrix.copy(S.clone().multiply(M).multiply(St));
+    group.visible = false;
+    this.scene.add(group);
+    n = { id, group, mesh, key };
+    this.nodes.set(id, n);
+    return n;
+  }
+
+  private dropNode(id: string) {
+    const n = this.nodes.get(id);
+    if (!n) return;
+    this.scene.remove(n.group);
+    n.mesh.geometry.dispose();
+    n.mesh.material.dispose();
+    this.nodes.delete(id);
+  }
+
+  private showOnly(id: string) {
+    for (const [nid, n] of this.nodes) {
+      n.group.visible = nid === id;
+      n.mesh.renderOrder = 1;
+    }
+  }
+
+  private fadeTo(id: string, ms: number): Promise<void> {
+    const n = this.node(id);
+    const others = [...this.nodes.values()].filter((o) => o.id !== id && o.group.visible);
+    n.group.visible = true;
+    n.mesh.renderOrder = 2;
+    if (!others.length || ms <= 0) {
+      this.showOnly(id);
+      n.mesh.material.opacity = 1;
+      return Promise.resolve();
+    }
+    n.mesh.material.opacity = 0;
+    return new Promise((done) => {
+      const t0 = performance.now();
+      this.tasks.push((now) => {
+        const t = clamp((now - t0) / ms, 0, 1);
+        n.mesh.material.opacity = easeInOut(t);
+        if (t >= 1) {
+          this.showOnly(id);
+          done();
+          return true;
+        }
+        return false;
+      });
+    });
+  }
+
+  private async upgrade(id: string, url: string) {
+    try {
+      const tex = await this.texture(id);
+      if (this.sceneId !== id || this.tour.scenes[id]?.url !== url || this.busy) return;
+      const n = this.node(id);
+      const old = n.mesh.material.map;
+      if (old === tex) return;
+      // druga kopia z nową teksturą nad starą → płynna podmiana
+      const ghost = new THREE.Mesh(n.mesh.geometry, n.mesh.material.clone());
+      ghost.material.map = tex;
+      ghost.material.opacity = 0;
+      ghost.renderOrder = 3;
+      n.group.add(ghost);
+      const t0 = performance.now();
+      this.tasks.push((now) => {
+        const t = clamp((now - t0) / 200, 0, 1);
+        ghost.material.opacity = t;
+        if (t >= 1) {
+          n.mesh.material.map = tex;
+          n.mesh.material.needsUpdate = true;
+          n.group.remove(ghost);
+          ghost.material.dispose();
+          return true;
+        }
+        return false;
+      });
+      this.setState({ status: "loaded", url, scene: id });
+    } catch {
+      /* zostaje dotychczasowa tekstura */
+    }
+  }
+
+  // ---------- tekstury ----------
   private emit(e: Record<string, unknown>) {
     this.onEvent?.(e);
   }
@@ -243,32 +467,41 @@ export class PanoViewer {
     const key = `${id}|${s.url}`;
     const pending = this.loading.get(key);
     if (pending) return pending;
-    const p = new THREE.TextureLoader().loadAsync(s.url!).then((tex) => {
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
-      this.renderer.initTexture(tex); // upload do GPU przed przejściem → brak „mrugnięcia”
-      this.textures.get(id)?.tex.dispose();
-      this.textures.set(id, { url: s.url!, tex });
-      this.loading.delete(key);
-      this.evict();
-      return tex;
-    }, (e) => {
-      this.loading.delete(key);
-      throw e;
-    });
+    const p = new THREE.TextureLoader().loadAsync(s.url!).then(
+      (tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+        this.renderer.initTexture(tex); // upload do GPU zawczasu → brak „mrugnięcia”
+        const prev = this.textures.get(id);
+        if (prev && !this.inUse(prev.tex)) prev.tex.dispose();
+        this.textures.set(id, { url: s.url!, tex });
+        this.loading.delete(key);
+        this.evict();
+        return tex;
+      },
+      (e) => {
+        this.loading.delete(key);
+        throw e;
+      },
+    );
     this.loading.set(key, p);
     return p;
   }
 
+  private inUse(t: THREE.Texture) {
+    for (const n of this.nodes.values()) if (n.mesh.material.map === t) return true;
+    return false;
+  }
+
   private evict() {
-    // trzymamy bieżącą + sąsiadów; reszta zwalniana (pamięć GPU)
-    const keep = new Set<string>(this.sceneId ? [this.sceneId, ...this.tour.scenes[this.sceneId]?.links.map((l) => l.to) ?? []] : []);
-    if (this.textures.size <= 10) return;
+    if (this.textures.size <= 8) return;
+    const keep = new Set<string>(this.sceneId ? [this.sceneId, ...(this.tour.scenes[this.sceneId]?.links.map((l) => l.to) ?? [])] : []);
     for (const [id, v] of this.textures) {
-      if (!keep.has(id) && v.tex !== this.cur.material.map && v.tex !== this.next.material.map) {
-        v.tex.dispose();
-        this.textures.delete(id);
-      }
+      if (keep.has(id) || this.inUse(v.tex)) continue;
+      v.tex.dispose();
+      this.textures.delete(id);
+      const n = this.nodes.get(id);
+      if (n && !n.group.visible) this.dropNode(id);
     }
   }
 
@@ -281,48 +514,7 @@ export class PanoViewer {
     }
   }
 
-  private crossfade(tex: THREE.Texture, rotOffset: number, ms: number): Promise<void> {
-    return new Promise((resolve) => {
-      const n = this.next.material;
-      n.map = tex;
-      n.color.set(0xffffff);
-      n.opacity = 0;
-      n.needsUpdate = true;
-      this.next.rotation.y = BASE_ROT + rotOffset;
-      this.next.visible = true;
-      const t0 = performance.now();
-      const step = () => {
-        const t = ms <= 0 ? 1 : Math.min(1, (performance.now() - t0) / ms);
-        n.opacity = easeInOut(t);
-        if (t < 1) return requestAnimationFrame(step);
-        // zamiana: next → cur
-        const c = this.cur.material;
-        c.map = tex;
-        c.color.set(0xffffff);
-        c.opacity = 1;
-        c.needsUpdate = true;
-        this.cur.rotation.y = this.next.rotation.y;
-        this.next.visible = false;
-        resolve();
-      };
-      step();
-    });
-  }
-
-  private animate(to: { yaw: number; pitch: number; fov: number }, ms: number): Promise<void> {
-    return new Promise((done) => {
-      this.anim = { t0: performance.now(), from: { yaw: this.yaw, pitch: this.pitch, fov: this.camera.fov }, to, done };
-      (this.anim as any).ms = ms;
-    });
-  }
-
-  private nearestAngle(from: number, to: number) {
-    let d = (to - from) % (2 * Math.PI);
-    if (d > Math.PI) d -= 2 * Math.PI;
-    if (d < -Math.PI) d += 2 * Math.PI;
-    return from + d;
-  }
-
+  // ---------- hotspoty ----------
   private clearHotspots() {
     for (const h of [...this.hotspots.children]) {
       this.hotspots.remove(h);
@@ -338,22 +530,38 @@ export class PanoViewer {
     const s = this.sceneId && this.tour.scenes[this.sceneId];
     if (!s) return;
     for (const l of s.links) {
-      const r = THREE.MathUtils.clamp(0.10 + l.distance * 0.02, 0.11, 0.17); // dalsze nieco większe → czytelność
+      const b = this.tour.scenes[l.to];
+      let p: THREE.Vector3;
+      if (b?.position) p = toThree([b.position[0], b.position[1], 0.004]);
+      else if (l.vec) p = this.eye.clone().add(toThree(l.vec)); // bez pozy: wektor w ramce (zgodność)
+      else continue;
+      const r = clamp(0.1 + l.distance * 0.02, 0.11, 0.17);
       const m = new THREE.Mesh(
         new THREE.CircleGeometry(r, 48),
         new THREE.MeshBasicMaterial({ map: this.hsTex, transparent: true, depthTest: false, depthWrite: false, opacity: 0.85 }),
       );
-      const p = panoToThree(l.vec);
-      const d = p.length();
-      if (d > SPHERE_R * 0.9) p.multiplyScalar((SPHERE_R * 0.9) / d);
       m.position.copy(p);
-      m.rotation.x = -Math.PI / 2; // leży na podłodze
+      m.rotation.x = -Math.PI / 2;
       m.userData.link = l;
-      m.renderOrder = 3;
+      m.renderOrder = 10;
       this.hotspots.add(m);
     }
   }
 
+  private fadeHotspots(target: number, ms: number) {
+    const mats = this.hotspots.children.map((h) => (h as THREE.Mesh).material as THREE.MeshBasicMaterial);
+    const from = mats.map((m) => m.opacity);
+    const t0 = performance.now();
+    this.hotspots.userData.fading = true;
+    this.tasks.push((now) => {
+      const t = clamp((now - t0) / ms, 0, 1);
+      mats.forEach((m, i) => (m.opacity = from[i] + (target * 0.85 - from[i]) * t));
+      if (t >= 1) this.hotspots.userData.fading = false;
+      return t >= 1;
+    });
+  }
+
+  // ---------- render ----------
   private resize() {
     const w = this.el.clientWidth || 1, h = this.el.clientHeight || 1;
     this.renderer.setSize(w, h, false);
@@ -363,40 +571,36 @@ export class PanoViewer {
     this.camera.updateProjectionMatrix();
   }
 
+  private updateCamera() {
+    const cp = Math.cos(this.pitch);
+    const dir = toThree([Math.sin(this.az) * cp, Math.cos(this.az) * cp, Math.sin(this.pitch)]);
+    this.camera.position.copy(this.eye);
+    this.camera.lookAt(this.eye.clone().add(dir));
+    this.camera.updateMatrixWorld();
+  }
+
   private frame(now: number) {
-    if (this.anim) {
-      const a = this.anim, ms = (a as any).ms as number;
-      const t = Math.min(1, (now - a.t0) / ms);
-      const e = easeInOut(t);
-      this.yaw = a.from.yaw + (a.to.yaw - a.from.yaw) * e;
-      this.pitch = a.from.pitch + (a.to.pitch - a.from.pitch) * e;
-      this.camera.fov = a.from.fov + (a.to.fov - a.from.fov) * e;
-      this.camera.updateProjectionMatrix();
-      if (t >= 1) {
-        this.anim = null;
-        a.done();
+    this.tasks = this.tasks.filter((f) => !f(now));
+    if (!this.busy && !this.hotspots.userData.fading)
+      for (const h of this.hotspots.children) {
+        const mat = (h as THREE.Mesh).material as THREE.MeshBasicMaterial;
+        const target = h === this.hover ? 1.0 : 0.85;
+        mat.opacity += (target - mat.opacity) * 0.2;
+        const sc = h === this.hover ? 1.15 + 0.04 * Math.sin(now / 180) : 1;
+        h.scale.setScalar(h.scale.x + (sc - h.scale.x) * 0.2);
       }
-    }
-    // pulsowanie hotspotu pod kursorem
-    for (const h of this.hotspots.children) {
-      const mat = (h as THREE.Mesh).material as THREE.MeshBasicMaterial;
-      const target = h === this.hover ? 1.0 : 0.8;
-      mat.opacity += (target - mat.opacity) * 0.2;
-      const sc = h === this.hover ? 1.15 + 0.04 * Math.sin(now / 180) : 1;
-      h.scale.setScalar(h.scale.x + (sc - h.scale.x) * 0.2);
-    }
     this.render();
   }
 
   private render() {
-    const dir = new THREE.Vector3(Math.sin(this.yaw) * Math.cos(this.pitch), Math.sin(this.pitch), -Math.cos(this.yaw) * Math.cos(this.pitch));
-    this.camera.lookAt(dir);
+    this.updateCamera();
     this.renderer.render(this.scene, this.camera);
   }
 
   private pick(e: PointerEvent): THREE.Object3D | null {
     const r = this.renderer.domElement.getBoundingClientRect();
     this.pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    this.updateCamera();
     this.raycaster.setFromCamera(this.pointer, this.camera);
     return this.raycaster.intersectObjects(this.hotspots.children, false)[0]?.object ?? null;
   }
@@ -418,13 +622,13 @@ export class PanoViewer {
     c.addEventListener("pointermove", (e) => {
       if (drag && !this.busy) {
         const k = rad(this.camera.fov) / this.el.clientHeight;
-        this.yaw -= (e.clientX - drag.x) * k;
-        this.pitch = THREE.MathUtils.clamp(this.pitch + (e.clientY - drag.y) * k, -1.55, 1.55);
+        this.az -= (e.clientX - drag.x) * k;
+        this.pitch = clamp(this.pitch + (e.clientY - drag.y) * k, -1.55, 1.55);
         drag.moved += Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y);
         drag.x = e.clientX;
         drag.y = e.clientY;
       }
-      const h = drag ? null : this.pick(e);
+      const h = drag || this.busy ? null : this.pick(e);
       if (h !== this.hover) {
         this.hover = h;
         c.style.cursor = h ? "pointer" : "grab";
@@ -436,14 +640,14 @@ export class PanoViewer {
         } else this.label.style.opacity = "0";
       }
       if (h) {
-        const r = this.renderer.domElement.getBoundingClientRect();
+        const r = c.getBoundingClientRect();
         this.label.style.transform = `translate(${e.clientX - r.left + 14}px, ${e.clientY - r.top - 30}px)`;
       }
     });
     c.addEventListener("wheel", (e) => {
       e.preventDefault();
       if (this.busy) return;
-      this.camera.fov = this.baseFov = THREE.MathUtils.clamp(this.camera.fov + e.deltaY * 0.05, 20, 110);
+      this.camera.fov = this.baseFov = clamp(this.camera.fov + e.deltaY * 0.05, 20, 110);
       this.camera.updateProjectionMatrix();
     }, { passive: false });
   }

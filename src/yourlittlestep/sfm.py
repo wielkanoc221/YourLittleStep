@@ -465,6 +465,27 @@ def _relocalize(work: Path, pp: dict, rec=None, pid_row: dict | None = None, min
     return fixed
 
 
+def _proxy_radius(rec, pp: dict, pid_row: dict) -> None:
+    """Promień bryły zastępczej viewera per scena: mediana poziomej odległości do widzianych punktów
+    na wysokości ścian (0,2–2,3 m), ograniczona do 1–6 m."""
+    P = pp["points"]
+    for im in rec.images.values():
+        sid = Path(im.name).stem
+        pose = pp["poses"].get(sid)
+        if not pose:
+            continue
+        C = np.array(pose["position"])
+        rows = [pid_row[p.point3D_id] for p in im.points2D if p.has_point3D()]
+        if not rows:
+            continue
+        Q = P[rows]
+        Q = Q[(Q[:, 2] > 0.2) & (Q[:, 2] < 2.3)]
+        if len(Q) < 10:
+            continue
+        d = np.hypot(Q[:, 0] - C[0], Q[:, 1] - C[1])
+        pose["radius"] = round(float(np.clip(np.median(d), 1.0, 6.0)), 3)
+
+
 def _pose_check(rec, pp: dict, pid_index: dict) -> float:
     """Mediana błędu kątowego [°]: kierunek do punktu z pozy (konwencja viewera) vs piksel obserwacji."""
     from yourlittlestep.geometry import yaw_pitch_in_pano
@@ -520,6 +541,7 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
     pose_err = _pose_check(rec, pp, {pid: k for k, pid in enumerate(pid_list)})
     uncertain = _reject_outliers(pp)
     relocalized = _relocalize(work, pp, rec, {pid: k for k, pid in enumerate(pid_list)})
+    _proxy_radius(rec, pp, {pid: k for k, pid in enumerate(pid_list)})
     approx = [r for r in relocalized if pp["poses"][r].get("confidence") == "przybliżona"]
     uncertain = [u for u in uncertain if u not in relocalized]
 

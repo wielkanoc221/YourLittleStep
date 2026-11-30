@@ -30,6 +30,7 @@ declare global {
       getView(): { yaw: number; pitch: number; fov: number; scene: string | null } | null;
       hotspots(): { to: string; x: number; y: number; visible: boolean }[];
       centerPixel(): number[] | null;
+      debugMotion(): { t: number } | null;
       state: ViewerState;
     };
   }
@@ -49,6 +50,7 @@ window.ylsViewer = {
   getView: () => viewer?.getView() ?? null,
   hotspots: () => viewer?.hotspotScreen() ?? [],
   centerPixel: () => viewer?.centerPixel() ?? null,
+  debugMotion: () => viewer?.motion ?? null,
   state: viewer?.state ?? fallback,
 };
 

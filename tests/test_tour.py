@@ -57,24 +57,28 @@ def test_viewer_hotspot_transition_keeps_world_direction(qapp, tmp_path):
     view.show()
     events = []
     view.scene_changed.connect(events.append)
+    eye = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
     tour = {"start": "A", "scenes": {
-        "A": {"name": "A", "heading_deg": 0.0, "links": [{"to": "B", "yaw": 30.0, "pitch": -25.0, "distance": 1.5, "vec": [0.75, 1.3, -0.7]}]},
-        "B": {"name": "B", "heading_deg": 90.0, "links": []}}}
+        "A": {"name": "A", "heading_deg": 0.0, "position": [0, 0, 1.3], "rotation": eye, "radius": 2.5,
+              "links": [{"to": "B", "distance": 1.5}]},
+        "B": {"name": "B", "heading_deg": 90.0, "position": [0.75, 1.3, 1.3], "rotation": R(90), "radius": 2.5, "links": []}}}
     view.set_tour(tour)
     view.set_scene_url("A", a)
     view.set_scene_url("B", b)
     view.show_scene("A")
     assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded")
     assert events == ["A"]
-    js(view, "window.ylsViewer.setView(30, -20, 75)")
+    js(view, "window.ylsViewer.setView(30, -35, 75)")
     hs = js(view, "window.ylsViewer.hotspots()")
     assert len(hs) == 1 and hs[0]["to"] == "B" and hs[0]["visible"], hs
     js(view, "window.ylsViewer.setView(0, 0, 75)")
     js(view, "(window.ylsViewer.goToLink('B'), 1)")
+    # w trakcie ruchu kamera jest między A i B (prawdziwy ruch, nie tylko przenikanie)
+    mid = pump_until(lambda: (lambda w: w if w and 0.2 < w["t"] < 0.8 else None)(js(view, "window.ylsViewer.debugMotion()")), 5)
+    assert mid, "brak fazy ruchu"
     assert pump_until(lambda: events == ["A", "B"], 10)
-    pump_until(lambda: False, 0.5)  # domknięcie animacji FOV
     v = js(view, "window.ylsViewer.getView()")
     assert v["scene"] == "B"
-    # kierunek świata zachowany: yaw_B = yaw_A(po obrocie 85% do 30°) + head_A − head_B
-    assert abs(v["yaw"] - (0.85 * 30 + 0 - 90)) < 1.0, v
-    assert abs(v["fov"] - 75) < 0.5
+    # po przejściu patrzymy w kierunku marszu: azymut A→B = atan2(0.75, 1.3) ≈ 30°, w ramce B: 30° − 90°
+    assert abs(v["yaw"] - (math.degrees(math.atan2(0.75, 1.3)) - 90)) < 1.0, v
+    assert abs(v["pitch"] + 4) < 0.5 and abs(v["fov"] - 75) < 0.5
