@@ -42,5 +42,24 @@ if t:
         check(30 <= len(t["edges"]) <= 50, f"liczba przejść {len(t['edges'])} ∈ [30, 50]")
         check("038" in links.get("039", set()), "łazienka 039 połączona z 038")
         check(not any("047" in links.get(a, set()) for a in ("024", "025", "026")), "brak przejść salon ↔ sypialnia")
+L = res.get("layout")
+check(L is not None, "rzut wygenerowany (model obrysu dostępny)")
+if L:
+    rooms = L["rooms"]
+    for r in rooms:
+        P = r["polygon"]
+        check(len(P) >= 4 and len(P) % 2 == 0, f"{r['id']}: wielokąt prostokątny ({len(P)} wierzchołków)")
+    big = [r for r in rooms if len(r["scenes"]) >= 3]
+    if subset:  # sypialnia sama: skala poprawiona z obrysów → pole jak w pełnym przebiegu (7,8 m²)
+        check(len(rooms) == 1 and 6.8 <= rooms[0]["area_m2"] <= 8.8, f"sypialnia (podzbiór) {rooms[0]['area_m2'] if rooms else '-'} m² ∈ [6,8; 8,8]")
+    check(all(2.4 <= r["ceiling_m"] <= 2.9 for r in big), f"sufity {[r['ceiling_m'] for r in big]} ∈ [2,4; 2,9] m")
+    if not subset:
+        check(len(rooms) == 4, f"pomieszczenia: {len(rooms)} == 4")
+        area = sum(r["area_m2"] for r in rooms)
+        check(27 <= area <= 35, f"powierzchnia {area:.1f} m² ∈ [27, 35]")
+        check(len(L["openings"]) == 3, f"drzwi: {len(L['openings'])} == 3")
+        by = {tuple(sorted(x[-3:] for x in r["scenes"]))[0]: r for r in rooms}
+        check(by.get("024") and set(s[-3:] for s in by["024"]["scenes"]) == {"024", "025", "026", "027"}, "salon = 024–027")
+        check(by.get("041") and len(by["041"]["scenes"]) == 7, "sypialnia = 041–047")
 print(f"czas: {st['duration_s']} s")
 sys.exit(1 if fails else 0)

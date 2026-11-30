@@ -207,6 +207,9 @@ Każdy krok ma kryterium akceptacji (DoD).
 - [ ] Minimalny sprzęt docelowy (GPU czy tylko CPU)
 - [ ] Branding w viewerze
 - [ ] Licencja wag: Grounding DINO, LaMa, MoGe (sprawdzić przed użyciem)
+- [ ] **Model obrysu (HorizonNet) — licencja wag**: kod MIT, ale wagi trenowane na ZInD (Zillow), który dopuszcza użycie niekomercyjne. Przed sprzedażą: licencja komercyjna od Zillow ALBO własny model trenowany na własnych danych (mamy już pipeline do generowania etykiet z SfM + korekt) ALBO inny zbiór z licencją komercyjną
+- [ ] **Auto-skala z drzwi** (krok 6b): wykrywanie drzwi na panoramach → wysokość kamery bez wpisywania; dziś: wysokość z profilu + kontrola skali z obrysów
+- [ ] Weryfikacja wymiarów rzeczywistych: 1–2 zmierzone taśmą wymiary pokoi z Release 1 (dokładność rzutu)
 
 ## 12. Dane testowe
 **Release `1`**: 24 panoramy z X5, 11904×5952 (72 MP), ok. 16 MB/szt., 2026-11-28, godz. 14:12–14:39, ciągła ścieżka przez całe mieszkanie.
@@ -235,5 +238,6 @@ Obserwacje z podglądów 2000×1000:
 | 2 | 🟡 projekt `.ylsproj` (JSON, `schema_version`=1, migracje, ścieżki względne, zapis atomowy), import plików/folderu (sort po EXIF), profil sprzętu, stos operacji + `exposure`, kolejka zadań w tle; 24 zdjęcia: import 0,1 s, miniatury 3,4 s; CI zielone; test na Windows u użytkownika (opcjonalnie) |
 | 3 | ✅ spike SfM: 24/24 panoram (sferyczny, global), pion 0,27°, skala spójna ±1 cm, 89 s na 4 CPU; wysokość kamery z drzwi 1,29 m; szczegóły: `spike/RESULTS.md` |
 | 4 | 🟡 „Przetwórz” (F5) w aplikacji: SfM w procesie potomnym (anulowanie, odporność na crash/OOM), postęp per etap, cache rekonstrukcji (ponowne przeliczenie skali 0,2 s), pozy w `.ylsproj` (schemat v2), panel Rzut (kamery, kierunek widoku, klik → scena), kontrola spójności orientacji 0,04°; 24/24 w 140 s (4 CPU); CI: regresja na Release `1` + SfM w spakowanym .exe; CI zielone (Windows: 039 relokalizowane, przybliżone; .exe 7/7) |
-| 5 | 🟡 auto-spacer: duplikaty scalane (ostrzejsze zostaje), przejścia z póz + dopasowań, przycinanie kątowe 30°, gwarancja spójności; hotspoty na podłodze, przejście 0,7 s z ciągłością kierunku świata, wczytywanie wstępne sąsiadów (4096) + podmiana bieżącej na 8192; synchronizacja lista/rzut; cache SfM po zawartości plików; bramki spaceru w regresji; CI zielone (15/15 + .exe); czeka na test na Windows |
-| 6–12 | ⏳ nie rozpoczęte |
+| 5 | 🟡 auto-spacer: duplikaty scalane (ostrzejsze zostaje), przejścia z póz + dopasowań, przycinanie kątowe 30°, gwarancja spójności; hotspoty na podłodze, przejście 0,7 s z ciągłością kierunku świata, wczytywanie wstępne sąsiadów (4096) + podmiana bieżącej na 8192; synchronizacja lista/rzut; cache SfM po zawartości plików; bramki spaceru w regresji; CI zielone (15/15 + .exe); czeka na test na Windows; przejścia przerobione na ruch kamery 3D (obrót + marsz) |
+| 6 | 🟡 auto-rzut: HorizonNet (ZInD) → ONNX (onnxruntime, bez PyTorch), obrys podłogi per panorama (znana wys. kamery), pokoje z wzajemnego zawierania, fuzja głosowaniem, ściany pod kątem prostym (kąt Manhattan, średnia kołowa), drzwi z przejść spaceru, usuwanie przejść przez ściany, sufit per pokój; kontrola skali SfM z obrysów (zgodność odległości do ścian; korekta gdy SfM się myli — podzbiór: ×0,49); viewer rzutuje panoramy na prawdziwe ściany; Release 1: 4 pomieszczenia, 30,3 m², 3 drzwi; model budowany powtarzalnie (tools/build_models.py, SHA-256); czeka na CI |
+| 7–12 | ⏳ nie rozpoczęte |

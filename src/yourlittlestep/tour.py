@@ -24,7 +24,7 @@ def _find(parent, i):
 
 
 def build_tour(poses: dict[str, dict], pairs: dict[tuple[str, str], int], sharpness: dict[str, float] | None = None,
-               order: list[str] | None = None) -> dict:
+               order: list[str] | None = None, exclude: set[frozenset] | None = None) -> dict:
     """poses: id → {"position", "rotation"} (geometry.py); pairs: (a, b) → liczba zweryfikowanych dopasowań.
     Zwraca {"start", "duplicates": {dup: rep}, "scenes": {id: {"heading_deg", "links": [...]}}}."""
     ids = [i for i in (order or sorted(poses)) if i in poses]
@@ -60,10 +60,13 @@ def build_tour(poses: dict[str, dict], pairs: dict[tuple[str, str], int], sharpn
         gb = [m for m in ids if rep_of[m] == b]
         return max(inl(x, y) for x in ga for y in gb)
 
-    # 2) kandydaci
+    # 2) kandydaci (bez przejść wykluczonych, np. przez ściany)
+    exclude = exclude or set()
     cand = {a: [] for a in reps}
     for k, a in enumerate(reps):
         for b in reps[k + 1:]:
+            if frozenset((a, b)) in exclude:
+                continue
             d, n = dist(a, b), g_inl(a, b)
             if d <= LINK_MAX_DIST_M and n >= LINK_MIN_INLIERS:
                 cand[a].append((d, b))

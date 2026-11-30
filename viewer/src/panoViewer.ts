@@ -12,7 +12,7 @@ export type TourScene = {
   links: TourLink[];
   url?: string;
 };
-export type Tour = { start: string | null; scenes: Record<string, TourScene> };
+export type Tour = { start: string | null; scenes: Record<string, TourScene>; walls?: number[][] };
 
 const SEG_U = 256, SEG_V = 128;
 const DEFAULT_H = 1.3, DEFAULT_R = 2.8, DEFAULT_CEIL = 2.6;
@@ -51,6 +51,57 @@ function proxyGeometry(h: number, R: number, ceil: number, c: [number, number] =
       }
       if (sp < -1e-6) t = Math.min(t, h / -sp);
       else if (sp > 1e-6 && ceil > h) t = Math.min(t, (ceil - h) / sp);
+      pos[k * 3] = d[0] * t;
+      pos[k * 3 + 1] = d[2] * t;
+      pos[k * 3 + 2] = -d[1] * t;
+      uv[k * 2] = u;
+      uv[k * 2 + 1] = 1 - j / SEG_V;
+      k++;
+    }
+  }
+  const idx: number[] = [];
+  for (let j = 0; j < SEG_V; j++)
+    for (let i = 0; i < SEG_U; i++) {
+      const a = j * (SEG_U + 1) + i, b = a + 1, c = a + SEG_U + 1, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  return g;
+}
+
+/** Bryła z prawdziwych ścian: promień z kamery (świat) → najbliższa ściana / podłoga / sufit. Wynik w ramce panoramy. */
+function wallsGeometry(C: number[], R: number[][], ceil: number, walls: number[][]): THREE.BufferGeometry {
+  const h = C[2];
+  const pos = new Float32Array((SEG_U + 1) * (SEG_V + 1) * 3);
+  const uv = new Float32Array((SEG_U + 1) * (SEG_V + 1) * 2);
+  // ściany względem kamery (2D)
+  const W = walls.map((w) => [w[0] - C[0], w[1] - C[1], w[2] - w[0], w[3] - w[1]]);
+  let k = 0;
+  for (let j = 0; j <= SEG_V; j++) {
+    const pitch = Math.PI / 2 - (Math.PI * j) / SEG_V;
+    const sp = Math.sin(pitch), cp = Math.cos(pitch);
+    for (let i = 0; i <= SEG_U; i++) {
+      const u = i / SEG_U;
+      const yaw = (u - 0.5) * 2 * Math.PI;
+      const d = [Math.sin(yaw) * cp, Math.cos(yaw) * cp, sp];
+      const dw = [R[0][0] * d[0] + R[0][1] * d[1] + R[0][2] * d[2], R[1][0] * d[0] + R[1][1] * d[1] + R[1][2] * d[2], R[2][0] * d[0] + R[2][1] * d[1] + R[2][2] * d[2]];
+      let t = 8;
+      const hz = Math.hypot(dw[0], dw[1]);
+      if (hz > 1e-6) {
+        // przecięcie półprostej (0,0)+s·dw_xy z odcinkiem p + q·e, s>0, q∈[0,1]
+        for (const [px, py, ex, ey] of W) {
+          const den = dw[0] * ey - dw[1] * ex;
+          if (Math.abs(den) < 1e-9) continue;
+          const sPar = (px * ey - py * ex) / den;
+          const q = (px * dw[1] - py * dw[0]) / den;
+          if (sPar > 0.05 && q >= -0.001 && q <= 1.001 && sPar < t) t = sPar;
+        }
+      }
+      if (dw[2] < -1e-6) t = Math.min(t, h / -dw[2]);
+      else if (dw[2] > 1e-6 && ceil > h) t = Math.min(t, (ceil - h) / dw[2]);
       pos[k * 3] = d[0] * t;
       pos[k * 3 + 1] = d[2] * t;
       pos[k * 3 + 2] = -d[1] * t;
@@ -249,7 +300,7 @@ export class PanoViewer {
           const m = smooth(0.08, 1.0, t);
           this.eye.lerpVectors(p0, p1, m);
           this.motion = { t: m };
-          nb.mesh.material.opacity = smooth(0.3, 0.75, t);
+          nb.mesh.material.opacity = smooth(0.38, 0.68, t);
           if (t >= 1) {
             done();
             return true;
@@ -329,9 +380,14 @@ export class PanoViewer {
     this.eye.copy(this.eyeOf(id));
   }
 
+  private hasWalls() {
+    return (this.tour.walls?.length ?? 0) > 0;
+  }
+
   private nodeKey(id: string, shared?: { center: number[]; R: number }) {
     const s = this.tour.scenes[id];
-    return JSON.stringify([s.position, s.rotation, s.radius, s.ceiling, shared ?? null]);
+    // ze ścianami wszystkie sceny mają tę samą (prawdziwą) geometrię → „wspólna bryła” niepotrzebna
+    return JSON.stringify([s.position, s.rotation, s.radius, s.ceiling, this.hasWalls() ? this.tour.walls!.length : shared ?? null]);
   }
 
   /** shared: wspólna bryła na czas przejścia (środek w świecie + promień) → obie panoramy na tej samej powierzchni. */
@@ -350,7 +406,9 @@ export class PanoViewer {
       c = [R0[0][0] * dw[0] + R0[1][0] * dw[1], R0[0][1] * dw[0] + R0[1][1] * dw[1]];
       Rr = shared.R;
     }
-    const geo = proxyGeometry(h, Rr, s.ceiling ?? DEFAULT_CEIL, c);
+    const geo = this.hasWalls() && s.position && s.rotation
+      ? wallsGeometry(s.position, s.rotation, s.ceiling ?? DEFAULT_CEIL, this.tour.walls!)
+      : proxyGeometry(h, Rr, s.ceiling ?? DEFAULT_CEIL, c);
     if (n) {
       // ta sama scena, nowa bryła: podmieniamy geometrię (tekstura i widoczność zostają)
       n.mesh.geometry.dispose();

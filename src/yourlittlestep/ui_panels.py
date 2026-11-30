@@ -195,6 +195,8 @@ class ScenePanel(QWidget):
         if s.pose:
             x, y, z = s.pose["position"]
             t += f"<br>pozycja: x {x:.2f} m, y {y:.2f} m, wys. {z:.2f} m"
+            if s.pose.get("room"):
+                t += f"<br>pomieszczenie: {s.pose['room']} · sufit {s.pose.get('ceiling', 0):.2f} m".replace(".", ",")
             if s.pose.get("source"):
                 t += f"<br><small>{s.pose.get('confidence', '')}: {s.pose['source']}</small>"
         warn = "<br><b>⚠ " + "<br>⚠ ".join(s.warnings) + "</b>" if s.warnings else ""

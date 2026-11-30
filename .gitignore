@@ -8,3 +8,5 @@ dist/
 testdata/
 viewer/node_modules/
 src/yourlittlestep/viewer_dist/
+src/yourlittlestep/models/*.onnx
+tools/.cache/

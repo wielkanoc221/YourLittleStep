@@ -28,6 +28,15 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync
+      - name: Model obrysu (cache)
+        id: models
+        uses: actions/cache@v4
+        with:
+          path: src/yourlittlestep/models
+          key: models-${{ hashFiles('tools/build_models.py', 'tools/horizonnet/model.py') }}
+      - name: Zbuduj model obrysu (HorizonNet → ONNX)
+        if: steps.models.outputs.cache-hit != 'true'
+        run: uv run --no-project --index https://download.pytorch.org/whl/cpu --with torch==2.10.0 --with torchvision==0.25.0 --with onnx==1.20.1 --with onnxruntime==1.23.2 --with numpy python -I tools/build_models.py
       - run: uv run pytest -q
 
       - name: Dane referencyjne (Release 1, cache)
@@ -55,7 +64,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: PyInstaller
-        run: uv run pyinstaller --noconfirm --windowed --name YourLittleStep --paths src --collect-all pycolmap --add-data "src/yourlittlestep/viewer_dist:yourlittlestep/viewer_dist" src/yourlittlestep/__main__.py
+        run: uv run pyinstaller --noconfirm --windowed --name YourLittleStep --paths src --collect-all pycolmap --add-data "src/yourlittlestep/viewer_dist:yourlittlestep/viewer_dist" --add-data "src/yourlittlestep/models:yourlittlestep/models" --collect-all onnxruntime src/yourlittlestep/__main__.py
       - name: Smoke test .exe
         shell: pwsh
         run: |

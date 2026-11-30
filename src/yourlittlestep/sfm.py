@@ -39,8 +39,8 @@ class SfmParams:
 
 Progress = Callable[[str, float, str], None]  # (etap, 0..1 całości, opis)
 STAGES = [("prep", 0.15, "Przygotowanie zdjęć"), ("features", 0.45, "Wykrywanie cech"),
-          ("matching", 0.25, "Dopasowywanie zdjęć"), ("mapping", 0.10, "Wyznaczanie pozycji"),
-          ("analysis", 0.05, "Analiza i skala")]
+          ("matching", 0.25, "Dopasowywanie zdjęć"), ("mapping", 0.08, "Wyznaczanie pozycji"),
+          ("analysis", 0.03, "Analiza i skala"), ("layout", 0.04, "Obrys pomieszczeń")]
 
 
 def _stage_base(stage: str) -> tuple[float, float, str]:
@@ -63,6 +63,63 @@ def signature(scenes: list[tuple[str, str]], params: SfmParams) -> str:
     for k in sorted(file_key(path) for _, path in scenes):
         h.update(k.encode())
     return h.hexdigest()[:16]
+
+
+MODEL_PATH = Path(__file__).parent / "models" / "horizonnet_zind.onnx"
+
+
+def floor_outlines(work: Path, poses: dict, report=None) -> tuple[dict, dict] | None:
+    """HorizonNet na każdej panoramie → obrys podłogi względem kamery, w osiach świata [m] + wysokość sufitu."""
+    if not MODEL_PATH.exists():
+        return None
+    import onnxruntime as ort
+    from PIL import Image
+
+    sess = ort.InferenceSession(str(MODEL_PATH), providers=["CPUExecutionProvider"])
+    W = 1024
+    u = (np.arange(W) + 0.5) / W
+    yaw = (u - 0.5) * 2 * np.pi
+    local, ceils = {}, {}
+    ids = list(poses)
+    for k, sid in enumerate(ids):
+        f = work / "images" / f"{sid}.jpg"
+        if not f.exists():
+            continue
+        img = Image.open(f).convert("RGB").resize((1024, 512), Image.Resampling.LANCZOS)
+        x = (np.asarray(img, np.float32) / 255.0).transpose(2, 0, 1)[None]
+        bon, _ = sess.run(None, {"image": x})
+        pitch_c, pitch_f = -bon[0, 0], -bon[0, 1]
+        h = poses[sid]["position"][2]
+        d = h / np.tan(np.clip(-pitch_f, 0.02, None))
+        R = np.array(poses[sid]["rotation"])
+        P = np.stack([np.sin(yaw) * d, np.cos(yaw) * d, np.zeros(W)], 1) @ R.T
+        local[sid] = P[:, :2]
+        ceils[sid] = float(np.median(h + d * np.tan(pitch_c)))
+        if report:
+            report((k + 1) / len(ids))
+    return local, ceils
+
+
+def run_layout(work: Path, poses: dict, tour: dict, pairs: dict, report=None, outlines=None) -> dict | None:
+    from yourlittlestep.layout import build_layout
+
+    fo = outlines or floor_outlines(work, poses, report)
+    if fo is None:
+        return None
+    local, ceils = fo
+    floors = {s: local[s] + np.array(poses[s]["position"][:2]) for s in local}
+    return build_layout(floors, ceils, poses, tour["edges"], pairs)
+
+
+def _rekey_layout(L: dict, m: dict) -> dict:
+    g = lambda k: m.get(k, k)  # noqa: E731
+    return {
+        "rooms": [{**r, "scenes": [g(s) for s in r["scenes"]]} for r in L["rooms"]],
+        "openings": [{**o, "support": [[g(a), g(b)] for a, b in o["support"]]} for o in L["openings"]],
+        "walls": L["walls"], "manhattan_deg": L["manhattan_deg"],
+        "removed_edges": [[g(a), g(b)] for a, b in L["removed_edges"]],
+        "room_of": {g(k): v for k, v in L["room_of"].items()},
+    }
 
 
 def _rekey_tour(t: dict, m: dict) -> dict:
@@ -576,9 +633,46 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
         warnings.append("Mało punktów 3D: wynik może być niestabilny.")
     pairs = _read_pairs(work)
     sharp = _sharpness(work, [sid for sid in order if sid in pp["poses"]])
+    from yourlittlestep.layout import estimate_scale
     from yourlittlestep.tour import build_tour
 
+    # Obrysy HorizonNet są metryczne niezależnie od SfM → kontrola (i korekta) skali pozycji.
+    _emit(progress, "layout", 0.0)
+    outlines = floor_outlines(work, pp["poses"], lambda f: _emit(progress, "layout", 0.8 * f))
+    if outlines is not None:
+        C = {s: np.array(p["position"][:2]) for s, p in pp["poses"].items()}
+        sc = estimate_scale(outlines[0], C, pairs)
+        stats["scale_check"] = round(sc["scale"], 4)
+        stats["scale_check_err"] = sc["score"]
+        stats["scale_check_err_at_1"] = sc["score_at_1"]
+        # korekta tylko przy wyraźnej poprawie zgodności (koszt = mediana |log| błędu odległości do ścian)
+        if sc["pairs"] >= 2 and not sc.get("at_bound") and abs(sc["scale"] - 1) > 0.03 and sc["score"] < 0.8 * sc["score_at_1"]:
+            k = sc["scale"]
+            for p in pp["poses"].values():
+                p["position"][0] = round(p["position"][0] * k, 4)
+                p["position"][1] = round(p["position"][1] * k, 4)
+                if "radius" in p:
+                    p["radius"] = round(p["radius"] * k, 3)
+            pp["points"][:, :2] *= k
+            stats["scale_corrected"] = round(k, 4)
+            warnings.append(f"Skala z chmury punktów była niedokładna: poprawiono o {abs(k - 1) * 100:.0f}% na podstawie obrysów pomieszczeń.")
     tour = build_tour(pp["poses"], pairs, sharp, order)
+    layout = run_layout(work, pp["poses"], tour, pairs, outlines=outlines) if outlines is not None else None
+    if layout is None:
+        warnings.append("Brak modelu obrysu pomieszczeń: rzut i dollhouse niedostępne (uruchom tools/build_models.py).")
+    else:
+        if layout["removed_edges"]:  # przejścia przez ściany → przebudowa spaceru bez nich (o ile zostaje spójny)
+            t2 = build_tour(pp["poses"], pairs, sharp, order, {frozenset(e) for e in layout["removed_edges"]})
+            if t2["components"] <= tour["components"]:
+                tour = t2
+        for sid, rid in layout["room_of"].items():
+            if sid in pp["poses"]:
+                pp["poses"][sid]["room"] = rid
+                pp["poses"][sid]["ceiling"] = next(r["ceiling_m"] for r in layout["rooms"] if r["id"] == rid)
+        stats["rooms"] = len(layout["rooms"])
+        stats["doors"] = len(layout["openings"])
+        stats["area_m2"] = round(sum(r["area_m2"] for r in layout["rooms"]), 2)
+        stats["walls_removed_links"] = len(layout["removed_edges"])
     stats["tour_links"] = len(tour["edges"])
     stats["tour_duplicates"] = len(tour["duplicates"])
     stats["tour_components"] = tour["components"]
@@ -591,10 +685,10 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
     stats["approximate"] = [g(k) for k in stats["approximate"]]
     result = {"signature": sig, "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
               "poses": {g(k): v for k, v in pp["poses"].items()},
-              "tour": _rekey_tour(tour, sid_of), "pairs": [[g(a), g(b), n] for (a, b), n in pairs.items()],
+              "tour": _rekey_tour(tour, sid_of), "layout": _rekey_layout(layout, sid_of) if layout else None, "pairs": [[g(a), g(b), n] for (a, b), n in pairs.items()],
               "missing": [g(k) for k in missing], "stats": stats, "warnings": warnings, "points_file": str(work / "points.npz")}
     (work / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    _emit(progress, "analysis", 1.0, "Gotowe")
+    _emit(progress, "layout", 1.0, "Gotowe")
     return result
 
 

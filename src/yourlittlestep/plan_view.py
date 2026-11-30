@@ -17,6 +17,10 @@ CAM = QColor("#e5e7eb")
 CAM_SEL = QColor("#3b82f6")
 CAM_APPROX = QColor("#f59e0b")
 TXT = QColor("#9ca3af")
+ROOM_FILL = QColor(59, 130, 246, 28)
+ROOM_FILL_SEL = QColor(59, 130, 246, 60)
+WALL = QColor("#e5e7eb")
+DOOR = QColor("#f59e0b")
 
 
 class PlanView(QWidget):
@@ -29,6 +33,7 @@ class PlanView(QWidget):
         self.cams: dict[str, tuple[np.ndarray, np.ndarray, str]] = {}  # id → (xy, heading, etykieta)
         self.approx: set[str] = set()
         self.edges: list[tuple[str, str]] = []
+        self.layout: dict | None = None
         self.points = np.zeros((0, 2), np.float32)
         self.selected: str | None = None
         self.view_yaw: float | None = None  # bieżący yaw viewera (°) dla wybranej sceny
@@ -55,6 +60,10 @@ class PlanView(QWidget):
             self.points = np.zeros((0, 2), np.float32)
         self.fit()
 
+    def set_layout(self, layout: dict | None) -> None:
+        self.layout = layout
+        self.fit()
+
     def set_edges(self, edges) -> None:
         self.edges = [tuple(e) for e in (edges or [])]
         self.update()
@@ -72,7 +81,10 @@ class PlanView(QWidget):
         if not xy:
             self.update()
             return
-        pts = np.vstack([np.array(xy)] + ([self.points] if len(self.points) else []))
+        extra = [self.points] if len(self.points) else []
+        if self.layout and self.layout.get("rooms"):
+            extra = [np.vstack([np.array(r["polygon"]) for r in self.layout["rooms"]])]  # rzut wyznacza kadr
+        pts = np.vstack([np.array(xy)] + extra)
         lo, hi = np.percentile(pts, 1, axis=0), np.percentile(pts, 99, axis=0)
         lo, hi = np.minimum(lo, np.min(xy, 0)), np.maximum(hi, np.max(xy, 0))
         self._center = (lo + hi) / 2
@@ -116,13 +128,16 @@ class PlanView(QWidget):
         for y in np.arange(math.floor(br[1]), tl[1] + 1, step):
             b = self.to_px((0, y)).y()
             p.drawLine(QPointF(0, b), QPointF(self.width(), b))
-        # punkty
-        p.setPen(Qt.NoPen)
-        p.setBrush(PTS)
-        r = max(0.8, min(1.6, self._scale / 60))
-        for xy in self.points:
-            q = self.to_px(xy)
-            p.drawEllipse(q, r, r)
+        if self.layout and self.layout.get("rooms"):
+            self._draw_layout(p)
+        else:
+            # punkty (gdy brak rzutu)
+            p.setPen(Qt.NoPen)
+            p.setBrush(PTS)
+            r = max(0.8, min(1.6, self._scale / 60))
+            for xy in self.points:
+                q = self.to_px(xy)
+                p.drawEllipse(q, r, r)
         # przejścia spaceru
         for a, b in self.edges:
             if a in self.cams and b in self.cams:
@@ -156,6 +171,33 @@ class PlanView(QWidget):
         y0 = self.height() - 14
         p.drawLine(QPointF(12, y0), QPointF(12 + px1, y0))
         p.drawText(QPointF(16 + px1, y0 + 4), "1 m")
+
+    def _draw_layout(self, p: QPainter):
+        from PySide6.QtGui import QPolygonF
+
+        sel_room = (self.layout.get("room_of") or {}).get(self.selected)
+        for r in self.layout["rooms"]:
+            poly = QPolygonF([self.to_px(v) for v in r["polygon"]])
+            p.setPen(Qt.NoPen)
+            p.setBrush(ROOM_FILL_SEL if r["id"] == sel_room else ROOM_FILL)
+            p.drawPolygon(poly)
+        p.setPen(QPen(WALL, max(2.0, self._scale * 0.08), Qt.SolidLine, Qt.FlatCap))
+        for w in self.layout.get("walls", []):
+            p.drawLine(self.to_px(w[:2]), self.to_px(w[2:4]))
+        for o in self.layout.get("openings", []):
+            q = self.to_px(o["p"])
+            p.setPen(QPen(DOOR, 2))
+            p.setBrush(BG)
+            p.drawEllipse(q, 3.5, 3.5)
+        f = QFont(self.font())
+        f.setPointSizeF(8)
+        p.setFont(f)
+        p.setPen(TXT)
+        for r in self.layout["rooms"]:
+            c = np.array(r["polygon"]).mean(0)
+            q = self.to_px(c)
+            label = f"{r.get('name') or r['id']}\n{r['area_m2']:.1f} m²".replace(".", ",")
+            p.drawText(QRectF(q.x() - 60, q.y() + 8, 120, 34), Qt.AlignHCenter | Qt.AlignTop, label)
 
     def _draw_fov(self, p: QPainter, q: QPointF, head: np.ndarray):
         base = math.degrees(math.atan2(head[0], head[1]))  # azymut „na wprost” (od +Y, zgodnie z zegarem)

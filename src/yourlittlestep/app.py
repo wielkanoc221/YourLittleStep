@@ -189,6 +189,7 @@ class MainWindow(QMainWindow):
         self._sent_w.clear()
         self.viewer.set_tour(self.project.viewer_tour())
         self.plan.set_edges((self.project.tour or {}).get("edges"))
+        self.plan.set_layout(self.project.layout)
 
     def set_project(self, p: Project):
         self.project = p
@@ -387,8 +388,9 @@ class MainWindow(QMainWindow):
             self.viewer.show_scene(cur)
             self._render_current()
         st = result["stats"]
+        rooms = f" · rzut: {st['rooms']} pomieszczeń, {st['area_m2']:.1f} m²".replace(".", ",") if st.get("rooms") else ""
         self._sfm_end(f"Pozycje: {st['registered']}/{st['total']} zdjęć w {st['duration_s']:.0f} s · "
-                      f"spacer: {st.get('tour_links', 0)} przejść, {st.get('tour_duplicates', 0)} duplikatów pominiętych")
+                      f"spacer: {st.get('tour_links', 0)} przejść, {st.get('tour_duplicates', 0)} duplikatów pominiętych{rooms}")
         if result["warnings"]:
             names = [self.project.scene(i).name for i in result["missing"]]
             extra = ("\n\nBez pozycji: " + ", ".join(names)) if names else ""
