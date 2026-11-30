@@ -11,8 +11,9 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from matplotlib.path import Path as MPath
+import shapely
 from scipy import ndimage
+from shapely.geometry import Polygon
 
 MODEL_PATH = Path(__file__).parent / "models" / "depth_anything_v2_small.onnx"
 N = 518  # bok ścianki kostki (wielokrotność 14)
@@ -145,10 +146,14 @@ def room_heightmap(room: dict, rays: list, n_cams: int, cam_xy: list | None = No
     hi = np.r_[poly.max(0) + 0.1, room["ceiling_m"]]
     n = np.ceil((hi - lo) / VOX).astype(int)
     occ, free = carve(rays, lo, n)
-    filled = (occ >= min(2, n_cams)) & (occ > 0.6 * free)
+    # głosy w sąsiedztwie 3×3×3 → odporność na rzadkie próbkowanie promieni
+    k3 = np.ones((3, 3, 3), np.float32)
+    occ_s = ndimage.convolve(occ.astype(np.float32), k3, mode="constant")
+    free_s = ndimage.convolve(free.astype(np.float32), k3, mode="constant")
+    filled = (occ_s >= min(3, 2 * n_cams)) & (occ_s > 0.6 * free_s)
     gx, gy = np.meshgrid(lo[0] + (np.arange(n[0]) + 0.5) * VOX, lo[1] + (np.arange(n[1]) + 0.5) * VOX, indexing="ij")
     pts = np.stack([gx.ravel(), gy.ravel()], 1)
-    inside = MPath(poly).contains_points(pts).reshape(n[0], n[1])
+    inside = shapely.contains_xy(Polygon(poly), pts[:, 0], pts[:, 1]).reshape(n[0], n[1])
     wall_d = _wall_distance(poly, pts).reshape(n[0], n[1])
     zc = (np.arange(n[2]) + 0.5) * VOX
     filled &= inside[..., None] & (wall_d[..., None] > 0.12) & (zc > 0.08) & (zc < 2.2)
@@ -156,8 +161,15 @@ def room_heightmap(room: dict, rays: list, n_cams: int, cam_xy: list | None = No
     if not any_f.any():
         return None
     k = np.arange(n[2])
-    top = np.where(any_f, (np.max(np.where(filled, k, -1), 2) + 1) * VOX, 0.0)
     bottom_k = np.where(any_f, np.min(np.where(filled, k, 10**6), 2), 0)
+    # wierzch stosu od dołu: kończy się na pierwszej przerwie (≥2 woksele) widzianej jako wolna przestrzeń
+    gap = ~filled & (free_s >= 2)
+    gap2 = gap & np.roll(gap, -1, axis=2)
+    gap2[..., -1] = False
+    above = k[None, None, :] > bottom_k[..., None]
+    first_gap = np.where((gap2 & above).any(2), np.argmax(gap2 & above, axis=2), n[2])
+    in_stack = filled & (k[None, None, :] < first_gap[..., None])
+    top = np.where(any_f, (np.max(np.where(in_stack, k, -1), 2) + 1) * VOX, 0.0)
     # wiszące (lampy, półki): pod spodem kamery widzą wolną przestrzeń (promienie przechodzą pod obiektem)
     lowband = (k[None, None, :] >= 2) & (k[None, None, :] < bottom_k[..., None] - 1)
     seen_free = ((free >= 2) & lowband).sum(2)

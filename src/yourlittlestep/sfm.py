@@ -683,10 +683,10 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
         stats["walls_removed_links"] = len(layout["removed_edges"])
     furniture = None
     if layout is not None:
-        from yourlittlestep.furniture import build_furniture
-
         _emit(progress, "furniture", 0.0)
         try:
+            from yourlittlestep.furniture import build_furniture
+
             furniture = build_furniture(work, pp["poses"], layout, tour["duplicates"], lambda f: _emit(progress, "furniture", f))
         except Exception as e:  # noqa: BLE001 — meble są dodatkiem: błąd nie może zatrzymać reszty
             warnings.append(f"Meble 3D niedostępne: {e}")
