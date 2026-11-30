@@ -22,6 +22,7 @@ def register_scheme() -> None:
         QWebEngineUrlScheme.Flag.SecureScheme
         | QWebEngineUrlScheme.Flag.LocalAccessAllowed
         | QWebEngineUrlScheme.Flag.CorsEnabled
+        | QWebEngineUrlScheme.Flag.FetchApiAllowed  # fetch() plików binarnych (meble, mapy głębi)
     )
     QWebEngineUrlScheme.registerScheme(s)
 

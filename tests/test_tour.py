@@ -164,3 +164,35 @@ def test_walk_to_nearest_visible_point(qapp, tmp_path):
     assert events == ["A"]  # najbliżej własnych stóp → zostajemy
     js(view, "(window.ylsViewer.walkTo(1.3, 2.4), 1)")  # C jest najbliżej, ale za ścianą → B
     assert pump_until(lambda: events == ["A", "B"], 10), events
+
+
+def test_furniture_files_load_through_yls_scheme(qapp, tmp_path):
+    """Regresja: fetch() plików binarnych przez yls:// (flaga FetchApiAllowed) — inaczej meble nie docierają do viewera."""
+    import struct
+
+    import numpy as np
+
+    from conftest import js, make_test_pano, pump_until
+    from yourlittlestep.viewer_widget import ViewerWidget
+
+    a = make_test_pano(tmp_path / "a.jpg")
+    mesh = tmp_path / "mesh_r1.bin"
+    v = np.array([[1, 1, 0.5], [2, 1, 0.5], [2, 2, 0.5]], "<f4")
+    mesh.write_bytes(struct.pack("<ii", 3, 3) + v.tobytes() + np.array([0, 1, 2], "<u4").tobytes())
+    dep = tmp_path / "depth_A.bin"
+    dep.write_bytes(np.full((4, 8), 2.0, "<f2").tobytes())
+    eye = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    sq = [[0, 0], [4, 0], [4, 3], [0, 3]]
+    tour = {"start": "A", "walls": [[*sq[i], *sq[(i + 1) % 4], 2.6] for i in range(4)], "wall_rooms": ["r1"] * 4,
+            "lintels": [], "rooms": [{"id": "r1", "polygon": sq, "ceiling": 2.6, "scenes": ["A"], "tex_cams": ["A"]}],
+            "scenes": {"A": {"heading_deg": 0, "position": [1, 1, 1.3], "rotation": eye, "links": []}}}
+    view = ViewerWidget()
+    view.resize(400, 300)
+    view.show()
+    view.set_tour(tour)
+    view.set_furniture({"rooms": {"r1": {"mesh": str(mesh)}}, "depth": {"A": str(dep)}, "depth_size": [8, 4]})
+    view.set_scene_url("A", a)
+    view.show_scene("A")
+    st = pump_until(lambda: (lambda s: s if s and (s["meshes"] or s["errors"]) and s["depth"] + len(s["errors"]) >= 1 else None)(
+        js(view, "window.ylsViewer.furnitureStatus()")), 15)
+    assert st and st["meshes"] == 1 and st["depth"] == 1 and not st["errors"], st

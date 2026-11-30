@@ -188,6 +188,7 @@ export class PanoViewer {
   private furn: { rooms: Record<string, { mesh: string }>; depth: Record<string, string>; depth_size: number[] } | null = null;
   private furnLoaded = new Map<string, { verts: Float32Array; tris: Uint32Array }>();
   private depthTex = new Map<string, THREE.Texture>();
+  private furnErrors: string[] = [];
   private cursor: THREE.Mesh;
   private aim: TourLink | null = null; // punkt, do którego prowadzi kliknięcie w bieżące miejsce
   private tasks: ((now: number) => boolean)[] = []; // animacje: zwracają true po zakończeniu
@@ -283,7 +284,7 @@ export class PanoViewer {
         const tris = new Uint32Array(buf.slice(8 + nv * 12, 8 + nv * 12 + ni * 4));
         this.furnLoaded.set(rid, { verts, tris });
         this.dh?.setFurniture(rid, verts, tris);
-      }).catch(() => undefined);
+      }).catch((e) => { this.furnErrors.push(`${rid}: ${e}`); console.warn("meble", rid, e); });
     }
     const [w, h] = f.depth_size;
     for (const [sid, url] of Object.entries(f.depth)) {
@@ -296,8 +297,13 @@ export class PanoViewer {
         this.depthTex.get(sid)?.dispose();
         this.depthTex.set(sid, t);
         this.dh?.setDepth(sid, t);
-      }).catch(() => undefined);
+      }).catch((e) => { this.furnErrors.push(`${sid}: ${e}`); });
     }
+  }
+
+  /** Stan mebli (diagnostyka/testy): ile siatek i map głębi wczytano, ile błędów. */
+  furnitureStatus() {
+    return { meshes: this.furnLoaded.size, depth: this.depthTex.size, errors: this.furnErrors, expected: Object.keys(this.furn?.rooms ?? {}).length };
   }
 
   hasDollhouse() {

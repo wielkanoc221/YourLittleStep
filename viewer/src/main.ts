@@ -39,6 +39,7 @@ declare global {
       setFurniture(f: { rooms: Record<string, { mesh: string }>; depth: Record<string, string>; depth_size: number[] }): void;
       setMode(m: Mode, sceneId?: string): Promise<void>;
       walkTo(x: number, y: number): Promise<string | null>;
+      furnitureStatus(): { meshes: number; depth: number; errors: string[]; expected: number } | null;
       showScene(id: string, opts?: { yaw?: number; pitch?: number; keepView?: boolean; fadeMs?: number }): Promise<void>;
       goToLink(to: string): Promise<void>;
       setView(y: number, p: number, f?: number): void;
@@ -58,6 +59,7 @@ window.ylsViewer = {
   setFurniture: (f) => viewer?.setFurniture(f),
   setMode: async (m, id) => { await viewer?.setMode(m, id); },
   walkTo: async (x, y) => (await viewer?.walkTo(x, y)) ?? null,
+  furnitureStatus: () => viewer?.furnitureStatus() ?? null,
   showScene: async (id, o) => { await viewer?.showScene(id, o); },
   goToLink: async (to) => {
     const v = viewer as any;
