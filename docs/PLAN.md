@@ -209,7 +209,12 @@ Każdy krok ma kryterium akceptacji (DoD).
 - [ ] Licencja wag: Grounding DINO, LaMa, MoGe (sprawdzić przed użyciem)
 - [ ] **Model obrysu (HorizonNet) — licencja wag**: kod MIT, ale wagi trenowane na ZInD (Zillow), który dopuszcza użycie niekomercyjne. Przed sprzedażą: licencja komercyjna od Zillow ALBO własny model trenowany na własnych danych (mamy już pipeline do generowania etykiet z SfM + korekt) ALBO inny zbiór z licencją komercyjną
 - [ ] **Auto-skala z drzwi** (krok 6b): wykrywanie drzwi na panoramach → wysokość kamery bez wpisywania; dziś: wysokość z profilu + kontrola skali z obrysów
-- [ ] Dollhouse premium: geometria mebli (głębia per panorama / MVS) → brak „spłaszczonych” mebli; wypiekanie tekstur do atlasu (wydajność web)
+- [ ] Dollhouse premium — **dwa tryby mebli 3D, wybór automatyczny wg sprzętu** (decyzja 2026-11-30):
+  - uniwersalny (każdy komputer, np. Intel HD 530): mapa wysokości z głębi monokularnej (Depth Anything V2 Small) — czyste, uproszczone bryły (wersja na main)
+  - gęsty (karta NVIDIA/CUDA): wielowidokowa rekonstrukcja (COLMAP patch-match stereo + fuzja + siatka) → szczegółowe meble; wymaga maszyny testowej z NVIDIA (kontener i CI nie mają GPU)
+  - eksperyment „objętość 3D z głębi monokularnej” (gałąź `eksperyment/meble-v2`) odrzucony: głębia z pojedynczych zdjęć za mało spójna między ujęciami → poszarpane bryły
+  - viewer musi działać płynnie na zintegrowanej grafice (HD 530 = sprzęt referencyjny)
+- [ ] Wypiekanie tekstur dollhouse do atlasu (wydajność web)
 - [ ] Weryfikacja wymiarów rzeczywistych: 1–2 zmierzone taśmą wymiary pokoi z Release 1 (dokładność rzutu)
 
 ## 12. Dane testowe
