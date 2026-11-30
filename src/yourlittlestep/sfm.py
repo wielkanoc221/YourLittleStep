@@ -116,7 +116,8 @@ def _rekey_layout(L: dict, m: dict) -> dict:
     return {
         "rooms": [{**r, "scenes": [g(s) for s in r["scenes"]]} for r in L["rooms"]],
         "openings": [{**o, "support": [[g(a), g(b)] for a, b in o["support"]]} for o in L["openings"]],
-        "walls": L["walls"], "manhattan_deg": L["manhattan_deg"],
+        "walls": L["walls"], "wall_rooms": L.get("wall_rooms", []), "lintels": L.get("lintels", []),
+        "manhattan_deg": L["manhattan_deg"],
         "removed_edges": [[g(a), g(b)] for a, b in L["removed_edges"]],
         "room_of": {g(k): v for k, v in L["room_of"].items()},
     }

@@ -1,4 +1,6 @@
 import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { Dollhouse, type DhRoom } from "./dollhouse";
 
 export type ViewerState = { status: "idle" | "loading" | "loaded" | "error"; error?: string; url?: string; scene?: string };
 export type TourLink = { to: string; distance: number; yaw?: number; pitch?: number; vec?: [number, number, number] };
@@ -12,8 +14,13 @@ export type TourScene = {
   links: TourLink[];
   url?: string;
   hidden?: boolean; // duplikat / bez pozy → bez hotspotu
+  dh_url?: string; // panorama w niskiej rozdzielczości do tekstur dollhouse
 };
-export type Tour = { start: string | null; scenes: Record<string, TourScene>; walls?: number[][] };
+export type Tour = {
+  start: string | null; scenes: Record<string, TourScene>; walls?: number[][];
+  wall_rooms?: string[]; lintels?: number[][]; rooms?: DhRoom[];
+};
+export type Mode = "pano" | "dollhouse";
 
 const SEG_U = 256, SEG_V = 128;
 const DEFAULT_H = 1.3, DEFAULT_R = 2.8, DEFAULT_CEIL = 2.6;
@@ -171,12 +178,20 @@ export class PanoViewer {
   private baseFov = 90;
   private busy = false;
   motion: { t: number } | null = null; // postęp ruchu (testy)
+  mode: Mode = "pano";
+  onMode?: (m: Mode) => void;
+  private dh: Dollhouse | null = null;
+  private dhKey = "";
+  private dhTex = new Map<string, THREE.Texture>();
+  private controls: OrbitControls;
+  private flying = false;
   private tasks: ((now: number) => boolean)[] = []; // animacje: zwracają true po zakończeniu
 
   constructor(private el: HTMLElement, private onState?: (s: ViewerState) => void) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(window.devicePixelRatio);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.setClearColor(0xeceef1, 1); // jasne tło dollhouse (panorama i tak zasłania całość)
     el.appendChild(this.renderer.domElement);
     this.camera = new THREE.PerspectiveCamera(this.baseFov, 1, 0.02, 200);
     this.hotspots.renderOrder = 10;
@@ -184,6 +199,13 @@ export class PanoViewer {
     this.label = document.createElement("div");
     this.label.className = "yls-label";
     el.appendChild(this.label);
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enabled = false;
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.minPolarAngle = THREE.MathUtils.degToRad(8);
+    this.controls.maxPolarAngle = THREE.MathUtils.degToRad(80);
+    this.controls.enablePan = true;
     this.bindInput();
     new ResizeObserver(() => this.resize()).observe(el);
     this.resize();
@@ -199,6 +221,15 @@ export class PanoViewer {
       const n = this.nodes.get(id);
       if (n && n.key !== this.nodeKey(id)) this.dropNode(id); // zmiana pozy → przebuduj bryłę
     }
+    const key = JSON.stringify([tour.walls?.length ?? 0, tour.rooms?.map((r) => [r.id, r.scenes, r.polygon.length])]);
+    if (key !== this.dhKey) {
+      this.dh?.dispose();
+      if (this.dh) this.scene.remove(this.dh.group);
+      this.dh = null;
+      this.dhKey = key;
+      if (this.mode === "dollhouse") this.mode = "pano";
+    }
+    if (this.mode === "dollhouse") return;
     if (this.sceneId && tour.scenes[this.sceneId]) {
       this.placeCamera(this.sceneId);
       this.node(this.sceneId);
@@ -215,9 +246,139 @@ export class PanoViewer {
     else void this.showScene(id, { keepView: true, fadeMs: 150 });
   }
 
+  setSceneDhUrl(id: string, url: string) {
+    const s = this.tour.scenes[id];
+    if (!s || (s.dh_url === url && this.dhTex.has(id))) return;
+    s.dh_url = url;
+    new THREE.TextureLoader().loadAsync(url).then((tex) => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+      this.renderer.initTexture(tex);
+      this.dhTex.get(id)?.dispose();
+      this.dhTex.set(id, tex);
+      this.dh?.setTexture(id, tex);
+    }).catch(() => undefined);
+  }
+
+  hasDollhouse() {
+    return !!(this.tour.rooms?.length && this.tour.walls?.length && this.tour.wall_rooms?.length);
+  }
+
+  private ensureDollhouse(): Dollhouse | null {
+    if (this.dh || !this.hasDollhouse()) return this.dh;
+    this.dh = new Dollhouse({ rooms: this.tour.rooms!, walls: this.tour.walls!, wall_rooms: this.tour.wall_rooms!,
+      lintels: this.tour.lintels ?? [], scenes: this.tour.scenes }, this.hsTex, this.el);
+    this.scene.add(this.dh.group);
+    for (const id of this.dh.neededScenes()) {
+      const t = this.dhTex.get(id);
+      const known = this.tour.scenes[id]?.dh_url;
+      if (t) this.dh.setTexture(id, t);
+      else if (known) { this.tour.scenes[id].dh_url = undefined; this.setSceneDhUrl(id, known); }
+      else this.emit({ type: "need_dh", id });
+    }
+    return this.dh;
+  }
+
+  /** Przełączenie trybu z lotem kamery. */
+  async setMode(m: Mode, sceneId?: string) {
+    if (this.busy || this.flying) return;
+    if (m === "dollhouse" && this.mode === "pano") await this.toDollhouse();
+    else if (m === "pano" && this.mode === "dollhouse") await this.toPano(sceneId ?? this.sceneId);
+  }
+
+  private orbitPose() {
+    const dh = this.dh!;
+    const dir = toThree([Math.sin(this.az), Math.cos(this.az), 0]).normalize(); // kierunek patrzenia (poziomo)
+    const polar = rad(52), dist = Math.max(dh.radius * 1.9, 4);
+    const pos = dh.center.clone().addScaledVector(dir, -dist * Math.sin(polar)).add(new THREE.Vector3(0, dist * Math.cos(polar), 0));
+    return { pos, target: dh.center.clone() };
+  }
+
+  /** Lot kamery po łuku (krzywa Béziera): ctrl = punkt kontrolny (np. nad punktem startu → „uniesienie”). */
+  private fly(from: { pos: THREE.Vector3; target: THREE.Vector3 }, to: { pos: THREE.Vector3; target: THREE.Vector3 },
+              ms: number, onT: (t: number) => void, fovTo?: number, ctrl?: THREE.Vector3): Promise<void> {
+    this.flying = true;
+    const fov0 = this.camera.fov;
+    const c = ctrl ?? from.pos.clone().lerp(to.pos, 0.5);
+    return new Promise((done) => {
+      const t0 = performance.now();
+      this.tasks.push((now) => {
+        const t = clamp((now - t0) / ms, 0, 1), e = easeInOut(t);
+        const p = from.pos.clone().multiplyScalar((1 - e) * (1 - e)).addScaledVector(c, 2 * (1 - e) * e).addScaledVector(to.pos, e * e);
+        const tg = from.target.clone().lerp(to.target, e);
+        this.camera.position.copy(p);
+        this.camera.lookAt(tg);
+        if (fovTo) { this.camera.fov = fov0 + (fovTo - fov0) * e; this.camera.updateProjectionMatrix(); }
+        onT(t);
+        if (t >= 1) { this.flying = false; done(); return true; }
+        return false;
+      });
+    });
+  }
+
+  private async toDollhouse() {
+    const dh = this.ensureDollhouse();
+    if (!dh) return;
+    this.clearHotspots();
+    const n = this.sceneId ? this.nodes.get(this.sceneId) : undefined;
+    this.updateCamera();
+    const from = { pos: this.camera.position.clone(), target: this.camera.position.clone().add(this.camera.getWorldDirection(new THREE.Vector3())) };
+    const to = this.orbitPose();
+    this.mode = "dollhouse";
+    this.onMode?.("dollhouse");
+    dh.setOpacity(0);
+    const lift = new THREE.Vector3(from.pos.x, to.pos.y, from.pos.z); // najpierw w górę nad punktem
+    await this.fly(from, to, 1700, (t) => {
+      if (n) n.mesh.material.opacity = 1 - smooth(0.12, 0.5, t);
+      dh.setOpacity(smooth(0.08, 0.45, t));
+    }, 50, lift);
+    if (n) n.group.visible = false;
+    this.controls.target.copy(to.target);
+    this.controls.enabled = true;
+    this.controls.update();
+    this.emit({ type: "mode", mode: "dollhouse" });
+  }
+
+  private async toPano(id: string | null) {
+    if (!id || !this.dh) return;
+    const s = this.tour.scenes[id];
+    if (!s?.url) { this.emit({ type: "need", id }); }
+    this.controls.enabled = false;
+    // patrzymy w kierunku, w którym patrzy kamera orbity (poziomo)
+    const d = this.camera.getWorldDirection(new THREE.Vector3());
+    this.az = Math.atan2(d.x, -d.z);
+    this.pitch = 0;
+    const eye = this.eyeOf(id);
+    const look = eye.clone().add(toThree([Math.sin(this.az), Math.cos(this.az), 0]));
+    const from = { pos: this.camera.position.clone(), target: this.controls.target.clone() };
+    const tex = s?.url ? await this.texture(id).catch(() => null) : null;
+    const n = this.node(id);
+    if (tex) { n.mesh.material.map = tex; n.mesh.material.color.set(0xffffff); n.mesh.material.needsUpdate = true; }
+    n.mesh.material.opacity = 0;
+    n.group.visible = !!tex;
+    const prev = this.sceneId;
+    this.sceneId = id;
+    const above = new THREE.Vector3(eye.x, from.pos.y, eye.z); // zniżenie nad punktem, potem „lądowanie”
+    await this.fly(from, { pos: eye, target: look }, 1700, (t) => {
+      this.dh!.setOpacity(1 - smooth(0.62, 0.95, t));
+      n.mesh.material.opacity = smooth(0.58, 0.9, t);
+    }, this.baseFov, above);
+    this.showOnly(id);
+    this.eye.copy(eye);
+    this.mode = "pano";
+    this.onMode?.("pano");
+    this.buildHotspots();
+    this.setState({ status: tex ? "loaded" : "loading", url: s?.url, scene: id });
+    if (prev !== id) this.emit({ type: "scene", id });
+    this.emit({ type: "mode", mode: "pano" });
+    this.preloadNeighbors();
+  }
+
   async showScene(id: string, opts: { yaw?: number; pitch?: number; keepView?: boolean; fadeMs?: number } = {}) {
     const s = this.tour.scenes[id];
     if (!s) return;
+    if (this.mode === "dollhouse") { await this.toPano(id); return; }
     const prev = this.sceneId;
     if (!s.url) {
       this.sceneId = id;
@@ -329,7 +490,7 @@ export class PanoViewer {
   }
 
   getView() {
-    return { yaw: deg(this.relYaw()), pitch: deg(this.pitch), fov: this.camera.fov, scene: this.sceneId };
+    return { yaw: deg(this.relYaw()), pitch: deg(this.pitch), fov: this.camera.fov, scene: this.sceneId, mode: this.mode };
   }
 
   hotspotScreen() {
@@ -660,6 +821,8 @@ export class PanoViewer {
 
   private frame(now: number) {
     this.tasks = this.tasks.filter((f) => !f(now));
+    if (this.mode === "dollhouse" && !this.flying) this.controls.update();
+    if (this.dh) this.dh.updateLabels(this.camera, this.el.clientWidth, this.el.clientHeight);
     if (!this.busy && !this.hotspots.userData.fading)
       for (const h of this.hotspots.children) {
         const mat = (h as THREE.Mesh).material as THREE.MeshBasicMaterial;
@@ -672,7 +835,7 @@ export class PanoViewer {
   }
 
   private render() {
-    this.updateCamera();
+    if (this.mode === "pano" && !this.flying) this.updateCamera();
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -687,11 +850,24 @@ export class PanoViewer {
   private bindInput() {
     const c = this.renderer.domElement;
     let drag: { x: number; y: number; moved: number } | null = null;
+    let dhDown: { x: number; y: number } | null = null;
     c.addEventListener("pointerdown", (e) => {
+      if (this.mode !== "pano") { dhDown = { x: e.clientX, y: e.clientY }; return; }
       drag = { x: e.clientX, y: e.clientY, moved: 0 };
       c.setPointerCapture(e.pointerId);
     });
     c.addEventListener("pointerup", (e) => {
+      if (this.mode !== "pano") {
+        if (dhDown && Math.hypot(e.clientX - dhDown.x, e.clientY - dhDown.y) < 6 && this.dh && !this.flying) {
+          const r = c.getBoundingClientRect();
+          this.pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+          this.raycaster.setFromCamera(this.pointer, this.camera);
+          const hit = this.raycaster.intersectObjects(this.dh.markers.children, false)[0];
+          if (hit) void this.toPano(hit.object.userData.scene as string);
+        }
+        dhDown = null;
+        return;
+      }
       if (drag && drag.moved < 6 && !this.busy) {
         const h = this.pick(e);
         if (h) void this.goTo(h.userData.link as TourLink);
@@ -699,6 +875,21 @@ export class PanoViewer {
       drag = null;
     });
     c.addEventListener("pointermove", (e) => {
+      if (this.mode !== "pano") {
+        if (!this.dh || this.flying) return;
+        const r = c.getBoundingClientRect();
+        this.pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+        this.raycaster.setFromCamera(this.pointer, this.camera);
+        const hit = this.raycaster.intersectObjects(this.dh.markers.children, false)[0];
+        c.style.cursor = hit ? "pointer" : "grab";
+        if (hit) {
+          const id = hit.object.userData.scene as string;
+          this.label.textContent = this.tour.scenes[id]?.name ?? id;
+          this.label.style.opacity = "1";
+          this.label.style.transform = `translate(${e.clientX - r.left + 14}px, ${e.clientY - r.top - 30}px)`;
+        } else this.label.style.opacity = "0";
+        return;
+      }
       if (drag && !this.busy) {
         const k = rad(this.camera.fov) / this.el.clientHeight;
         this.az -= (e.clientX - drag.x) * k;
@@ -724,6 +915,7 @@ export class PanoViewer {
       }
     });
     c.addEventListener("wheel", (e) => {
+      if (this.mode !== "pano") return; // zoom w dollhouse: OrbitControls
       e.preventDefault();
       if (this.busy) return;
       this.camera.fov = this.baseFov = clamp(this.camera.fov + e.deltaY * 0.05, 20, 110);

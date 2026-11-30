@@ -125,6 +125,12 @@ class Project:
         out = {"start": start, "scenes": scenes}
         if self.layout and self.layout.get("walls"):
             out["walls"] = self.layout["walls"]
+            out["wall_rooms"] = self.layout.get("wall_rooms", [])
+            out["lintels"] = self.layout.get("lintels", [])
+            hidden = {s.id for s in self.scenes if self.duplicate_of(s.id)}
+            out["rooms"] = [{"id": r["id"], "name": r.get("name") or r["id"], "polygon": r["polygon"],
+                             "ceiling": r["ceiling_m"], "area": r["area_m2"],
+                             "scenes": [x for x in r["scenes"] if x not in hidden]} for r in self.layout["rooms"]]
         return out
 
     def room_of(self, scene_id: str) -> dict | None:

@@ -1,4 +1,4 @@
-import { PanoViewer, type Tour, type ViewerState } from "./panoViewer";
+import { PanoViewer, type Mode, type Tour, type ViewerState } from "./panoViewer";
 
 const statusEl = document.getElementById("status")!;
 const show = (s: ViewerState) => {
@@ -18,16 +18,29 @@ try {
   show(fallback);
 }
 
+// Przełącznik trybów (pojawia się, gdy jest rzut)
+const modeBar = document.getElementById("modes")!;
+const btns = modeBar.querySelectorAll<HTMLButtonElement>("button");
+const paint = (m: Mode) => btns.forEach((b) => b.classList.toggle("on", b.dataset.mode === m));
+btns.forEach((b) => b.addEventListener("click", () => void viewer?.setMode(b.dataset.mode as Mode)));
+if (viewer) viewer.onMode = paint;
+setInterval(() => { modeBar.style.display = viewer?.hasDollhouse() ? "flex" : "none"; }, 300);
+window.addEventListener("keydown", (e) => {
+  if (e.key === "d" || e.key === "D") void viewer?.setMode(viewer.mode === "pano" ? "dollhouse" : "pano");
+});
+
 declare global {
   interface Window {
     ylsViewer: {
       load(url: string): Promise<void>;
       setTour(t: Tour): void;
       setSceneUrl(id: string, url: string): void;
+      setSceneDhUrl(id: string, url: string): void;
+      setMode(m: Mode, sceneId?: string): Promise<void>;
       showScene(id: string, opts?: { yaw?: number; pitch?: number; keepView?: boolean; fadeMs?: number }): Promise<void>;
       goToLink(to: string): Promise<void>;
       setView(y: number, p: number, f?: number): void;
-      getView(): { yaw: number; pitch: number; fov: number; scene: string | null } | null;
+      getView(): { yaw: number; pitch: number; fov: number; scene: string | null; mode: Mode } | null;
       hotspots(): { to: string; x: number; y: number; visible: boolean }[];
       centerPixel(): number[] | null;
       debugMotion(): { t: number } | null;
@@ -39,6 +52,8 @@ window.ylsViewer = {
   load: async (url) => { await viewer?.load(url); },
   setTour: (t) => viewer?.setTour(t),
   setSceneUrl: (id, url) => viewer?.setSceneUrl(id, url),
+  setSceneDhUrl: (id, url) => viewer?.setSceneDhUrl(id, url),
+  setMode: async (m, id) => { await viewer?.setMode(m, id); },
   showScene: async (id, o) => { await viewer?.showScene(id, o); },
   goToLink: async (to) => {
     const v = viewer as any;

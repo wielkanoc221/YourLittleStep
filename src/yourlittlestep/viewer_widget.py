@@ -23,6 +23,8 @@ class ViewerWidget(QWebEngineView):
     ready = Signal()
     scene_changed = Signal(str)  # użytkownik przeszedł hotspotem
     url_needed = Signal(str)  # viewer potrzebuje panoramy sceny
+    dh_needed = Signal(str)  # dollhouse potrzebuje tekstury sceny (niska rozdzielczość)
+    mode_changed = Signal(str)  # "pano" | "dollhouse"
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -42,6 +44,10 @@ class ViewerWidget(QWebEngineView):
             self.scene_changed.emit(e["id"])
         elif e.get("type") == "need":
             self.url_needed.emit(e["id"])
+        elif e.get("type") == "need_dh":
+            self.dh_needed.emit(e["id"])
+        elif e.get("type") == "mode":
+            self.mode_changed.emit(e["mode"])
 
     def _on_loaded(self, ok: bool) -> None:
         self._ready = ok
@@ -66,6 +72,13 @@ class ViewerWidget(QWebEngineView):
     def set_scene_url(self, scene_id: str, file_path) -> None:
         url = self.handler.add_media(file_path)
         self.run_js(f"window.ylsViewer.setSceneUrl({json.dumps(scene_id)}, {json.dumps(url)})")
+
+    def set_scene_dh_url(self, scene_id: str, file_path) -> None:
+        url = self.handler.add_media(file_path)
+        self.run_js(f"window.ylsViewer.setSceneDhUrl({json.dumps(scene_id)}, {json.dumps(url)})")
+
+    def set_mode(self, mode: str) -> None:
+        self.run_js(f"window.ylsViewer.setMode({json.dumps(mode)})")
 
     def show_scene(self, scene_id: str) -> None:
         self.run_js(f"window.ylsViewer.showScene({json.dumps(scene_id)}, {{keepView: true}})")

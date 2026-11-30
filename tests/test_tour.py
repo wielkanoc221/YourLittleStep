@@ -104,3 +104,36 @@ def test_hotspots_all_visible_scenes_blocked_by_walls(qapp, tmp_path):
     assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded")
     hs = js(view, "window.ylsViewer.hotspots()")
     assert sorted(h["to"] for h in hs) == ["B", "D"], hs  # C za ścianą, E ukryty (duplikat)
+
+
+def test_dollhouse_mode_roundtrip(qapp, tmp_path):
+    """Rzut → tryb dollhouse (lot) → powrót do wskazanej sceny; zdarzenia need_dh i scene."""
+    from conftest import js, make_test_pano, pump_until
+    from yourlittlestep.viewer_widget import ViewerWidget
+
+    a = make_test_pano(tmp_path / "a.jpg")
+    eye = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    sc = lambda x, y: {"heading_deg": 0.0, "position": [x, y, 1.3], "rotation": eye, "ceiling": 2.6, "links": []}  # noqa: E731
+    sq = [[0, 0], [4, 0], [4, 3], [0, 3]]
+    walls = [[*sq[i], *sq[(i + 1) % 4], 2.6] for i in range(4)]
+    tour = {"start": "A", "walls": walls, "wall_rooms": ["r1"] * 4, "lintels": [],
+            "rooms": [{"id": "r1", "name": "Salon", "polygon": sq, "ceiling": 2.6, "area": 12.0, "scenes": ["A", "B"]}],
+            "scenes": {"A": sc(1, 1), "B": sc(3, 2)}}
+    view = ViewerWidget()
+    view.resize(640, 400)
+    view.show()
+    need, scenes, modes = [], [], []
+    view.dh_needed.connect(lambda sid: (need.append(sid), view.set_scene_dh_url(sid, a)))
+    view.scene_changed.connect(scenes.append)
+    view.mode_changed.connect(modes.append)
+    view.set_tour(tour)
+    view.set_scene_url("A", a)
+    view.set_scene_url("B", a)
+    view.show_scene("A")
+    assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded")
+    view.set_mode("dollhouse")
+    assert pump_until(lambda: modes == ["dollhouse"], 10), modes
+    assert sorted(need) == ["A", "B"]
+    js(view, "(window.ylsViewer.setMode('pano', 'B'), 1)")
+    assert pump_until(lambda: modes == ["dollhouse", "pano"], 10), modes
+    assert scenes[-1] == "B" and js(view, "window.ylsViewer.getView()")["mode"] == "pano"

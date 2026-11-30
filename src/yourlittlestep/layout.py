@@ -15,6 +15,7 @@ from shapely.validation import make_valid
 GRID_M = 0.02
 MIN_EDGE_M = 0.25
 DOOR_W_M = 0.80
+DOOR_H_M = 2.03
 
 
 # ---------- geometria pomocnicza ----------
@@ -239,9 +240,12 @@ def build_layout(scene_floor: dict[str, np.ndarray], scene_ceil: dict[str, float
         if poly is None:
             continue
         P = _poly(poly)
+        if P.exterior.is_ccw is False:
+            poly = poly[::-1]
+            P = _poly(poly)
         ceil_vals = [scene_ceil[s] for s in members if s in scene_ceil]
         rooms.append({
-            "id": f"r{len(rooms) + 1}", "scenes": members, "polygon": np.round(poly, 4).tolist(),
+            "id": f"r{len(rooms) + 1}", "name": f"Pomieszczenie {len(rooms) + 1}", "scenes": members, "polygon": np.round(poly, 4).tolist(),
             "area_m2": round(P.area, 2), "ceiling_m": round(float(np.median(ceil_vals)), 3) if ceil_vals else 2.6,
         })
 
@@ -292,8 +296,8 @@ def build_layout(scene_floor: dict[str, np.ndarray], scene_ceil: dict[str, float
         openings.append({"rooms": list(pair), "p": np.round(c, 4).tolist(), "width": DOOR_W_M,
                          "support": [i["edge"] for i in door]})
 
-    # 4) ściany (wszystkie krawędzie pokoi) z wyciętymi otworami
-    walls = []
+    # 4) ściany (wszystkie krawędzie pokoi, wielokąty CCW → normalna do wnętrza = lewa) z wyciętymi otworami
+    walls, wall_rooms, lintels = [], [], []
     for r in rooms:
         P = r["polygon"]
         for i in range(len(P)):
@@ -314,6 +318,9 @@ def build_layout(scene_floor: dict[str, np.ndarray], scene_ceil: dict[str, float
                     off = float(np.linalg.norm((c - s) - t * u))
                     if off < 0.35 and -0.2 < t < L + 0.2:
                         t0, t1 = t - o["width"] / 2, t + o["width"] / 2
+                        g0, g1 = s + u * max(t0, 0), s + u * min(t1, L)
+                        if r["ceiling_m"] > DOOR_H_M + 0.05 and np.linalg.norm(g1 - g0) > 0.05:  # nadproże nad drzwiami
+                            lintels.append([*np.round(g0, 4).tolist(), *np.round(g1, 4).tolist(), DOOR_H_M, r["ceiling_m"], r["id"]])
                         if t0 > 0.02:
                             nxt.append((s, s + u * min(t0, L)))
                         if t1 < L - 0.02:
@@ -322,6 +329,8 @@ def build_layout(scene_floor: dict[str, np.ndarray], scene_ceil: dict[str, float
                         nxt.append((s, e))
                 pieces = nxt
             walls += [[*np.round(s, 4).tolist(), *np.round(e, 4).tolist(), r["ceiling_m"]] for s, e in pieces]
+            wall_rooms += [r["id"]] * len(pieces)
 
-    return {"rooms": rooms, "openings": openings, "walls": walls, "manhattan_deg": round(theta, 2),
+    return {"rooms": rooms, "openings": openings, "walls": walls, "wall_rooms": wall_rooms, "lintels": lintels,
+            "manhattan_deg": round(theta, 2),
             "removed_edges": removed, "room_of": room_of}

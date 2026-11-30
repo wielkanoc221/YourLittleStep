@@ -59,6 +59,7 @@ class MainWindow(QMainWindow):
         self.viewer = ViewerWidget(self)
         self.viewer.scene_changed.connect(self._viewer_scene)
         self.viewer.url_needed.connect(self._need_url)
+        self.viewer.dh_needed.connect(self._need_dh)
         self.setCentralWidget(self.viewer)
         self._syncing = False
         self._sent_urls: dict[str, str] = {}
@@ -141,6 +142,9 @@ class MainWindow(QMainWindow):
         self._act(m, "Za&kończ", self.close, QKeySequence.StandardKey.Quit)
         p = self.menuBar().addMenu("P&rojekt")
         self._act(p, "Profil &sprzętu…", self.edit_equipment)
+        v = self.menuBar().addMenu("&Widok")
+        self._act(v, "&Spacer", lambda: self.viewer.set_mode("pano"), "1")
+        self._act(v, "&Dollhouse", lambda: self.viewer.set_mode("dollhouse"), "2")
         r = self.menuBar().addMenu("Prze&twarzanie")
         self.act_process = self._act(r, "&Przetwórz (pozycje zdjęć)", self.start_processing, "F5")
         self.act_cancel = self._act(r, "&Anuluj", self.cancel_processing, "Esc")
@@ -316,6 +320,18 @@ class MainWindow(QMainWindow):
             self.viewer.set_scene_url(scene_id, self._sent_urls[scene_id])
             return
         self._render(scene_id, 4096, key=f"pv4:{scene_id}")
+
+    def _need_dh(self, scene_id: str):
+        """Tekstura dollhouse: podgląd 2048 (z operacjami sceny)."""
+        try:
+            s = self.project.scene(scene_id)
+        except StopIteration:
+            return
+        src = self.project.abs_file(s)
+        if src.exists():
+            ops = [type(o)(**vars(o)) for o in s.ops]
+            self.jobs.submit(panorama.make_preview, (src, cache_dir(), 2048, ops),
+                             lambda path, sid=scene_id: self.viewer.set_scene_dh_url(sid, path), key=f"dh:{scene_id}")
 
     def _render(self, scene_id: str, width: int, key: str):
         try:
