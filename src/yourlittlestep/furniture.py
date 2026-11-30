@@ -18,7 +18,7 @@ from shapely.geometry import Polygon
 MODEL_PATH = Path(__file__).parent / "models" / "depth_anything_v2_small.onnx"
 N = 518  # bok ścianki kostki (wielokrotność 14)
 FACES = [(0.0, 0.0), (math.pi / 2, 0.0), (math.pi, 0.0), (-math.pi / 2, 0.0), (0.0, -math.pi / 2)]  # bez sufitu
-VOX = 0.05
+VOX = 0.03
 MAX_CAMS = 6
 DEPTH_W, DEPTH_H = 256, 128  # mapy głębi do testu zasłonięcia
 MEAN, STD = np.array([0.485, 0.456, 0.406], np.float32), np.array([0.229, 0.224, 0.225], np.float32)
@@ -78,7 +78,7 @@ def layout_depth(dw: np.ndarray, C: np.ndarray, walls: np.ndarray, ceil: float) 
 
 # ---------- głębia z modelu ----------
 def calibrated_rays(sess, pano: np.ndarray, R: np.ndarray, C: np.ndarray, walls: np.ndarray, ceil: float,
-                    sub: int = 4) -> tuple[np.ndarray, np.ndarray]:
+                    sub: int = 3) -> tuple[np.ndarray, np.ndarray]:
     """Promienie (świat) i metryczna głębia: model skalibrowany per ścianka do rzutu (odwrotna głębia, odpornie)."""
     D_all, d_all = [], []
     for yaw, pitch in FACES:
@@ -109,11 +109,14 @@ def calibrated_rays(sess, pano: np.ndarray, R: np.ndarray, C: np.ndarray, walls:
 
 # ---------- fuzja zajętości ----------
 def carve(rays: list[tuple[np.ndarray, np.ndarray, np.ndarray]], lo: np.ndarray, n: np.ndarray):
-    """rays: [(C, kierunki, głębia)] → (occ, free) liczniki w wokselach."""
+    """rays: [(C, kierunki, głębia)] → (occ, free, cams) — liczniki w wokselach; cams = liczba RÓŻNYCH kamer,
+    które widzą powierzchnię w sąsiedztwie 3×3×3 (błędy głębi jednego zdjęcia się nie sumują)."""
     occ = np.zeros(n, np.int16)
     free = np.zeros(n, np.int16)
+    cams = np.zeros(n, np.uint8)
     steps = np.arange(0.15, 7.0, VOX * 0.7, dtype=np.float32)
     for C, dirs, depth in rays:
+        mine = np.zeros(n, bool)
         for i0 in range(0, len(dirs), 15000):
             dd, dep = dirs[i0:i0 + 15000], depth[i0:i0 + 15000]
             mask = steps[None, :] < (dep[:, None] - 0.10)
@@ -126,7 +129,9 @@ def carve(rays: list[tuple[np.ndarray, np.ndarray, np.ndarray]], lo: np.ndarray,
             ok = np.all((E >= 0) & (E < n), -1)
             E = E[ok]
             np.add.at(occ, (E[:, 0], E[:, 1], E[:, 2]), 1)
-    return occ, free
+            mine[E[:, 0], E[:, 1], E[:, 2]] = True
+        cams += ndimage.binary_dilation(mine, structure=np.ones((5, 5, 5))).astype(np.uint8)  # zgodność ±6 cm
+    return occ, free, cams
 
 
 def _wall_distance(poly: np.ndarray, pts: np.ndarray) -> np.ndarray:
@@ -139,81 +144,66 @@ def _wall_distance(poly: np.ndarray, pts: np.ndarray) -> np.ndarray:
     return out
 
 
-def room_heightmap(room: dict, rays: list, n_cams: int, cam_xy: list | None = None) -> tuple[np.ndarray, np.ndarray] | None:
-    """Mapa wysokości mebli pokoju (komórki VOX) + początek siatki. Meble muszą stać na podłodze."""
+def room_volume(room: dict, rays: list, n_cams: int, cam_xy: list | None = None):
+    """Objętość mebli pokoju (woksele VOX): zajętość z wycinaniem, czyszczenie, wypełnienie niewidzianego wnętrza.
+    Zwraca (vol bool [nx,ny,nz], lo) albo None."""
     poly = np.array(room["polygon"])
     lo = np.r_[poly.min(0) - 0.1, 0.0].astype(np.float32)
     hi = np.r_[poly.max(0) + 0.1, room["ceiling_m"]]
     n = np.ceil((hi - lo) / VOX).astype(int)
-    occ, free = carve(rays, lo, n)
-    # głosy w sąsiedztwie 3×3×3 → odporność na rzadkie próbkowanie promieni
+    occ, free, cams = carve(rays, lo, n)
     k3 = np.ones((3, 3, 3), np.float32)
     occ_s = ndimage.convolve(occ.astype(np.float32), k3, mode="constant")
     free_s = ndimage.convolve(free.astype(np.float32), k3, mode="constant")
-    filled = (occ_s >= min(3, 2 * n_cams)) & (occ_s > 0.6 * free_s)
+    # zajętość z sąsiedztwa (rzadkie próbkowanie), wolna przestrzeń tylko w samym wokselu
+    # (promienie muskające powierzchnię w drodze dalej nie mogą jej „wymazać”)
+    need_cams = 2 if n_cams >= 2 else 1
+    filled = (occ_s >= min(4, 2 * n_cams)) & (occ_s > 0.6 * free) & (cams >= need_cams)
     gx, gy = np.meshgrid(lo[0] + (np.arange(n[0]) + 0.5) * VOX, lo[1] + (np.arange(n[1]) + 0.5) * VOX, indexing="ij")
     pts = np.stack([gx.ravel(), gy.ravel()], 1)
     inside = shapely.contains_xy(Polygon(poly), pts[:, 0], pts[:, 1]).reshape(n[0], n[1])
     wall_d = _wall_distance(poly, pts).reshape(n[0], n[1])
+    free_col = inside & (wall_d > 0.12)
+    for c in cam_xy or []:  # miejsca statywu są wolne na całej wysokości
+        free_col &= np.hypot(gx - c[0], gy - c[1]) >= 0.30
     zc = (np.arange(n[2]) + 0.5) * VOX
-    filled &= inside[..., None] & (wall_d[..., None] > 0.12) & (zc > 0.08) & (zc < 2.2)
-    any_f = filled.any(2)
-    if not any_f.any():
+    filled &= free_col[..., None] & (zc > 0.06) & (zc < 2.25)
+    filled = ndimage.binary_opening(filled, structure=np.ones((3, 3, 3)))
+    if not filled.any():
         return None
+    # wypełnienie od spodu: to, czego żadna kamera nie widziała jako wolne, pod zajętym wokselem → wnętrze bryły
+    seen_free = free_s >= 2
     k = np.arange(n[2])
-    bottom_k = np.where(any_f, np.min(np.where(filled, k, 10**6), 2), 0)
-    # wierzch stosu od dołu: kończy się na pierwszej przerwie (≥2 woksele) widzianej jako wolna przestrzeń
-    gap = ~filled & (free_s >= 2)
-    gap2 = gap & np.roll(gap, -1, axis=2)
-    gap2[..., -1] = False
-    above = k[None, None, :] > bottom_k[..., None]
-    first_gap = np.where((gap2 & above).any(2), np.argmax(gap2 & above, axis=2), n[2])
-    in_stack = filled & (k[None, None, :] < first_gap[..., None])
-    top = np.where(any_f, (np.max(np.where(in_stack, k, -1), 2) + 1) * VOX, 0.0)
-    # wiszące (lampy, półki): pod spodem kamery widzą wolną przestrzeń (promienie przechodzą pod obiektem)
-    lowband = (k[None, None, :] >= 2) & (k[None, None, :] < bottom_k[..., None] - 1)
-    seen_free = ((free >= 2) & lowband).sum(2)
-    band_len = lowband.sum(2)
-    hanging = any_f & (band_len >= 3) & (seen_free > 0.5 * band_len)
-    height = np.where(any_f & ~hanging, top, 0.0)
-    # miejsca statywu są z definicji wolne (r = 30 cm)
-    for c in cam_xy or []:
-        height[np.hypot(gx - c[0], gy - c[1]) < 0.30] = 0
-    # cienkie struktury / pojedyncze słupki → precz; potem wygładzenie wierzchu
-    mask = ndimage.binary_opening(height > 0.08, structure=np.ones((3, 3)))
-    height = np.where(mask, height, 0.0)
-    height = ndimage.median_filter(height, size=5)
-    # usuń drobne plamki (< 0,04 m²)
-    lab, nlab = ndimage.label(height > 0.08)
-    if nlab:
-        sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, nlab + 1)) * VOX * VOX
-        for i, sz in enumerate(sizes, start=1):
-            if sz < 0.04:
-                height[lab == i] = 0
-    height = np.where(height > 0.08, height, 0.0).astype(np.float32)
-    return height, lo
+    top_k = np.where(filled.any(2), np.max(np.where(filled, k, -1), 2), -1)
+    below = (k[None, None, :] < top_k[..., None]) & ~seen_free & free_col[..., None] & (zc > 0.03)
+    vol = filled | below
+    # bryły: zostają stojące na podłodze albo duże i płaskie (stoły, biurka); wiszące (lampy) precz
+    lab, nlab = ndimage.label(vol, structure=np.ones((3, 3, 3)))
+    keep = np.zeros(nlab + 1, bool)
+    for i, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        comp = lab[sl] == i
+        v = comp.sum() * VOX ** 3
+        zmin = sl[2].start * VOX
+        footprint = comp.any(2).sum() * VOX * VOX
+        if v < 0.012:
+            continue
+        if zmin < 0.30 or (footprint > 0.15 and zmin < 1.2):
+            keep[i] = True
+    vol = keep[lab]
+    return (vol, lo) if vol.any() else None
 
 
-def heightfield_mesh(height: np.ndarray, lo: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Siatka „okrywająca” meble: wierzchołki w narożnikach komórek (max z sąsiednich), tylko przy meblach."""
-    nx, ny = height.shape
-    Hp = np.pad(height, 1)
-    corner = np.maximum.reduce([Hp[:-1, :-1], Hp[1:, :-1], Hp[:-1, 1:], Hp[1:, 1:]])  # (nx+1, ny+1)
-    xs = lo[0] + np.arange(nx + 1) * VOX
-    ys = lo[1] + np.arange(ny + 1) * VOX
-    X, Y = np.meshgrid(xs, ys, indexing="ij")
-    Z = np.where(corner > 0, corner, 0.004)
-    verts = np.stack([X, Y, Z], -1).reshape(-1, 3).astype(np.float32)
-    idx = np.arange((nx + 1) * (ny + 1)).reshape(nx + 1, ny + 1)
-    use = (height > 0)
-    use = ndimage.binary_dilation(use)  # krawędzie mebli (zbocza do podłogi)
-    i, j = np.nonzero(use)
-    a, b, c, d = idx[i, j], idx[i + 1, j], idx[i + 1, j + 1], idx[i, j + 1]
-    tris = np.concatenate([np.stack([a, b, c], 1), np.stack([a, c, d], 1)]).astype(np.uint32)  # CCW z góry
-    used = np.unique(tris)
-    remap = np.full(len(verts), -1, np.int64)
-    remap[used] = np.arange(len(used))
-    return verts[used], remap[tris].astype(np.uint32)
+def volume_mesh(vol: np.ndarray, lo: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Gładka powierzchnia brył (marching cubes na wygładzonej zajętości), wierzchołki w świecie."""
+    from skimage.measure import marching_cubes
+
+    f = ndimage.gaussian_filter(np.pad(vol, 2).astype(np.float32), sigma=0.9)
+    verts, faces, _, _ = marching_cubes(f, level=0.5, step_size=2, allow_degenerate=False)
+    verts = (verts - 2) * VOX + lo  # indeksy wokseli → świat (środek woksela ≈ +VOX/2; pomijalne przy wygładzeniu)
+    verts[:, 2] = np.maximum(verts[:, 2], 0.003)
+    return verts.astype(np.float32), faces[:, ::-1].astype(np.uint32)  # kolejność CCW na zewnątrz
 
 
 def write_mesh(path: Path, verts: np.ndarray, tris: np.ndarray) -> None:
@@ -223,24 +213,23 @@ def write_mesh(path: Path, verts: np.ndarray, tris: np.ndarray) -> None:
         f.write(tris.astype("<u4").tobytes())
 
 
-def camera_depth(C: np.ndarray, R: np.ndarray, walls: np.ndarray, ceil: float, heights: list) -> np.ndarray:
-    """Mapa głębi kamery (equirect DEPTH_W×DEPTH_H) z rzutu i map wysokości mebli → test zasłonięcia."""
+def camera_depth(C: np.ndarray, R: np.ndarray, walls: np.ndarray, ceil: float, volumes: list) -> np.ndarray:
+    """Mapa głębi kamery (equirect DEPTH_W×DEPTH_H) z rzutu i brył mebli → test zasłonięcia."""
     dirs = equirect_dirs(DEPTH_W, DEPTH_H).reshape(-1, 3) @ R.T
     t = layout_depth(dirs, C, walls, ceil)
-    steps = np.arange(0.1, 8.0, 0.025, dtype=np.float32)
-    for height, lo in heights:
-        nx, ny = height.shape
-        for i0 in range(0, len(dirs), 8192):
-            dd = dirs[i0:i0 + 8192]
+    steps = np.arange(0.1, 8.0, 0.02, dtype=np.float32)
+    for vol, lo in volumes:
+        n = np.array(vol.shape)
+        for i0 in range(0, len(dirs), 4096):
+            dd = dirs[i0:i0 + 4096]
             P = C + dd[:, None, :] * steps[None, :, None]
-            ix = ((P[..., 0] - lo[0]) / VOX).astype(np.int32)
-            iy = ((P[..., 1] - lo[1]) / VOX).astype(np.int32)
-            ok = (ix >= 0) & (ix < nx) & (iy >= 0) & (iy < ny)
-            hz = np.zeros(P.shape[:2], np.float32)
-            hz[ok] = height[ix[ok], iy[ok]]
-            hit = ok & (P[..., 2] <= hz) & (hz > 0)
+            idx = ((P - lo) / VOX).astype(np.int32)
+            ok = np.all((idx >= 0) & (idx < n), -1)
+            hit = np.zeros(ok.shape, bool)
+            ii = idx[ok]
+            hit[ok] = vol[ii[:, 0], ii[:, 1], ii[:, 2]]
             first = np.where(hit.any(1), steps[np.argmax(hit, 1)], np.inf)
-            t[i0:i0 + 8192] = np.minimum(t[i0:i0 + 8192], first)
+            t[i0:i0 + 4096] = np.minimum(t[i0:i0 + 4096], first)
     return np.minimum(t, 20.0).reshape(DEPTH_H, DEPTH_W).astype(np.float32)
 
 
@@ -283,7 +272,7 @@ def build_furniture(work: Path, poses: dict, layout: dict, duplicates: dict, rep
             R, C = np.array(poses[sid]["rotation"]), np.array(poses[sid]["position"], np.float32)
             # cache: zależy od zdjęcia, pozy i rzutu
             key = hashlib.sha1(np.r_[R.ravel(), C, walls.ravel(), r["ceiling_m"]].astype(np.float32).tobytes()).hexdigest()[:12]
-            cache = out_dir / f"rays_{sid}_{key}.npz"
+            cache = out_dir / f"rays3_{sid}_{key}.npz"
             if cache.exists():
                 z = np.load(cache)
                 d, D = z["d"], z["D"]
@@ -295,19 +284,19 @@ def build_furniture(work: Path, poses: dict, layout: dict, duplicates: dict, rep
             done += 1
             if report:
                 report(0.85 * done / max(total, 1))
-        hm = room_heightmap(r, rays, len(rays), [poses[c]["position"][:2] for c in r["scenes"] if c in poses]) if rays else None
-        if hm is None:
+        vv = room_volume(r, rays, len(rays), [poses[c]["position"][:2] for c in r["scenes"] if c in poses]) if rays else None
+        if vv is None:
             continue
-        height, lo = hm
-        heights.append((height, lo))
-        v, t = heightfield_mesh(height, lo)
+        vol, lo = vv
+        heights.append((vol, lo))
+        v, t = volume_mesh(vol, lo)
         if len(t) == 0:
             continue
         p = out_dir / f"mesh_{r['id']}.bin"
         write_mesh(p, v, t)
-        occ = height > 0
-        rooms_out[r["id"]] = {"mesh": str(p), "area_m2": round(float(occ.sum()) * VOX * VOX, 2),
-                              "max_h": round(float(height.max()), 2), "tex_cams": cams[:4]}
+        rooms_out[r["id"]] = {"mesh": str(p), "area_m2": round(float(vol.any(2).sum()) * VOX * VOX, 2),
+                              "volume_m3": round(float(vol.sum()) * VOX ** 3, 3), "triangles": int(len(t)),
+                              "max_h": round(float(v[:, 2].max()), 2), "tex_cams": cams[:4]}
     # mapy głębi kamer używanych do teksturowania (test zasłonięcia)
     depth = {}
     need = sorted({c for r in rooms_out.values() for c in r["tex_cams"]})

@@ -12,6 +12,7 @@ dependencies = [
     "shapely==2.1.2",
     "opencv-python-headless>=5.1.0.95",
     "scipy>=1.14",
+    "scikit-image>=0.24",
 ]
 
 [project.scripts]
