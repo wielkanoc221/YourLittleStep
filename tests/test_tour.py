@@ -79,6 +79,28 @@ def test_viewer_hotspot_transition_keeps_world_direction(qapp, tmp_path):
     assert pump_until(lambda: events == ["A", "B"], 10)
     v = js(view, "window.ylsViewer.getView()")
     assert v["scene"] == "B"
-    # po przejściu patrzymy w kierunku marszu: azymut A→B = atan2(0.75, 1.3) ≈ 30°, w ramce B: 30° − 90°
-    assert abs(v["yaw"] - (math.degrees(math.atan2(0.75, 1.3)) - 90)) < 1.0, v
-    assert abs(v["pitch"] + 4) < 0.5 and abs(v["fov"] - 75) < 0.5
+    # orientacja w świecie bez zmian: patrzyliśmy na azymut 0° (head_A=0, yaw=0) → w ramce B: 0° − 90°
+    assert abs(v["yaw"] - (0 - 90)) < 0.5, v
+    assert abs(v["pitch"]) < 0.5 and abs(v["fov"] - 75) < 0.5
+
+
+def test_hotspots_all_visible_scenes_blocked_by_walls(qapp, tmp_path):
+    """Ze ścianami: hotspoty do wszystkich widocznych scen (nie tylko linków); ściana zasłania, duplikat ukryty."""
+    from conftest import js, make_test_pano, pump_until
+    from yourlittlestep.viewer_widget import ViewerWidget
+
+    a = make_test_pano(tmp_path / "a.jpg")
+    eye = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    sc = lambda x, y, **k: {"heading_deg": 0.0, "position": [x, y, 1.3], "rotation": eye, "ceiling": 2.6, "links": [], **k}  # noqa: E731
+    tour = {"start": "A", "walls": [[-3, 2.0, 3, 2.0, 2.6]],  # ściana y=2 między A a C
+            "scenes": {"A": sc(0, 0, links=[{"to": "B", "distance": 1.5}]), "B": sc(1.5, 0), "C": sc(0, 3.5),
+                       "D": sc(-2.0, 0.5), "E": sc(0.05, 0.02, hidden=True)}}
+    view = ViewerWidget()
+    view.resize(600, 400)
+    view.show()
+    view.set_tour(tour)
+    view.set_scene_url("A", a)
+    view.show_scene("A")
+    assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded")
+    hs = js(view, "window.ylsViewer.hotspots()")
+    assert sorted(h["to"] for h in hs) == ["B", "D"], hs  # C za ścianą, E ukryty (duplikat)

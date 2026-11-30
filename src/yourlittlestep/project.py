@@ -111,7 +111,8 @@ class Project:
         scenes = {}
         for s in self.scenes:
             ts = (t.get("scenes") or {}).get(s.id, {})
-            sc = {"name": s.name, "heading_deg": ts.get("heading_deg", 0.0), "links": ts.get("links", [])}
+            sc = {"name": s.name, "heading_deg": ts.get("heading_deg", 0.0), "links": ts.get("links", []),
+                  "hidden": bool(s.pose is None or self.duplicate_of(s.id))}
             if s.pose:
                 sc["position"] = s.pose["position"]
                 sc["rotation"] = s.pose["rotation"]

@@ -11,6 +11,7 @@ export type TourScene = {
   ceiling?: number; // wysokość sufitu [m]
   links: TourLink[];
   url?: string;
+  hidden?: boolean; // duplikat / bez pozy → bez hotspotu
 };
 export type Tour = { start: string | null; scenes: Record<string, TourScene>; walls?: number[][] };
 
@@ -167,7 +168,7 @@ export class PanoViewer {
   private pointer = new THREE.Vector2();
   private hover: THREE.Object3D | null = null;
   private label: HTMLDivElement;
-  private baseFov = 75;
+  private baseFov = 90;
   private busy = false;
   motion: { t: number } | null = null; // postęp ruchu (testy)
   private tasks: ((now: number) => boolean)[] = []; // animacje: zwracają true po zakończeniu
@@ -280,24 +281,15 @@ export class PanoViewer {
       na.mesh.renderOrder = 1;
 
       const p0 = this.eye.clone(), p1 = this.eyeOf(link.to);
-      const dxw = (B.position?.[0] ?? 0) - (A.position?.[0] ?? 0), dyw = (B.position?.[1] ?? 0) - (A.position?.[1] ?? 0);
-      const dist = Math.hypot(dxw, dyw);
-      const azTravel = dist > 0.05 ? Math.atan2(dxw, dyw) : this.az;
-      const az0 = this.az, pitch0 = this.pitch;
-      const dAz = wrap(azTravel - az0);
-      const turn = Math.abs(dAz);
-      // czas: dłuższy dla dalszych celów i dużych obrotów
-      const T = clamp(650 + dist * 280 + turn * 180, 800, 1700);
+      const dist = Math.hypot((B.position?.[0] ?? 0) - (A.position?.[0] ?? 0), (B.position?.[1] ?? 0) - (A.position?.[1] ?? 0));
+      // orientacja w świecie bez zmian — sam ruch; czas zależny od odległości
+      const T = clamp(600 + dist * 300, 700, 1600);
       this.fadeHotspots(0, 180);
       await new Promise<void>((done) => {
         const t0 = performance.now();
         this.tasks.push((now) => {
           const t = clamp((now - t0) / T, 0, 1);
-          // obrót prowadzi (kończy się wcześniej), ruch płynnie startuje i hamuje
-          const r = easeOut(clamp(t / 0.7, 0, 1));
-          this.az = az0 + dAz * r;
-          this.pitch = pitch0 + (rad(-4) - pitch0) * r;
-          const m = smooth(0.08, 1.0, t);
+          const m = easeInOut(t);
           this.eye.lerpVectors(p0, p1, m);
           this.motion = { t: m };
           nb.mesh.material.opacity = smooth(0.38, 0.68, t);
@@ -566,7 +558,8 @@ export class PanoViewer {
   private preloadNeighbors() {
     const s = this.sceneId && this.tour.scenes[this.sceneId];
     if (!s) return;
-    for (const l of s.links) {
+    // najbliższe widoczne (maks. 5) — dalsze doczytają się na żądanie
+    for (const l of this.visibleLinks().sort((a, b) => a.distance - b.distance).slice(0, 5)) {
       if (this.tour.scenes[l.to]?.url) this.texture(l.to).catch(() => undefined);
       else this.emit({ type: "need", id: l.to });
     }
@@ -583,11 +576,39 @@ export class PanoViewer {
     this.label.style.opacity = "0";
   }
 
+  /** Odcinek A→B (2D) nie przecina żadnej ściany (otwory drzwi są przerwami w ścianach). */
+  private lineOfSight(a: number[], b: number[]) {
+    for (const w of this.tour.walls ?? []) {
+      const r = [b[0] - a[0], b[1] - a[1]], e = [w[2] - w[0], w[3] - w[1]];
+      const den = r[0] * e[1] - r[1] * e[0];
+      if (Math.abs(den) < 1e-12) continue;
+      const q = [w[0] - a[0], w[1] - a[1]];
+      const t = (q[0] * e[1] - q[1] * e[0]) / den, u = (q[0] * r[1] - q[1] * r[0]) / den;
+      if (t > 0.02 && t < 0.98 && u >= 0 && u <= 1) return false;
+    }
+    return true;
+  }
+
+  /** Hotspoty: ze ścianami — wszystkie sceny widoczne z bieżącego punktu (≤ 9 m); bez — linki spaceru. */
+  private visibleLinks(): TourLink[] {
+    const s = this.sceneId ? this.tour.scenes[this.sceneId] : null;
+    if (!s) return [];
+    if (!this.hasWalls() || !s.position) return s.links;
+    const out: TourLink[] = [];
+    for (const [id, b] of Object.entries(this.tour.scenes)) {
+      if (id === this.sceneId || b.hidden || !b.position) continue;
+      const d = Math.hypot(b.position[0] - s.position[0], b.position[1] - s.position[1]);
+      if (d < 0.15 || d > 9) continue;
+      if (this.lineOfSight(s.position, b.position)) out.push({ to: id, distance: d });
+    }
+    return out;
+  }
+
   private buildHotspots() {
     this.clearHotspots();
     const s = this.sceneId && this.tour.scenes[this.sceneId];
     if (!s) return;
-    for (const l of s.links) {
+    for (const l of this.visibleLinks()) {
       const b = this.tour.scenes[l.to];
       let p: THREE.Vector3;
       if (b?.position) p = toThree([b.position[0], b.position[1], 0.004]);

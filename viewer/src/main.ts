@@ -43,7 +43,7 @@ window.ylsViewer = {
   goToLink: async (to) => {
     const v = viewer as any;
     const s = v?.tour?.scenes?.[v.sceneId];
-    const l = s?.links.find((x: { to: string }) => x.to === to);
+    const l = s?.links.find((x: { to: string }) => x.to === to) ?? v?.visibleLinks?.().find((x: { to: string }) => x.to === to);
     if (l) await viewer!.goTo(l);
   },
   setView: (y, p, f) => viewer?.setView(y, p, f),
