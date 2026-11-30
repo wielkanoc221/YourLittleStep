@@ -78,6 +78,9 @@ def export(weights: Path) -> None:
 
 
 if __name__ == "__main__":
+    for st in (sys.stdout, sys.stderr):  # konsola Windows (cp1252) a polskie znaki
+        if hasattr(st, "reconfigure"):
+            st.reconfigure(encoding="utf-8", errors="replace")
     if OUT.exists() and "--force" not in sys.argv:
         print("Model już istnieje:", OUT)
     else:

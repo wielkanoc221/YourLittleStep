@@ -12,6 +12,7 @@ jobs:
     env:
       QTWEBENGINE_CHROMIUM_FLAGS: --ignore-gpu-blocklist --enable-unsafe-swiftshader
       GH_TOKEN: ${{ github.token }}
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
