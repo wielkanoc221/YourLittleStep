@@ -137,3 +137,30 @@ def test_dollhouse_mode_roundtrip(qapp, tmp_path):
     js(view, "(window.ylsViewer.setMode('pano', 'B'), 1)")
     assert pump_until(lambda: modes == ["dollhouse", "pano"], 10), modes
     assert scenes[-1] == "B" and js(view, "window.ylsViewer.getView()")["mode"] == "pano"
+
+
+def test_walk_to_nearest_visible_point(qapp, tmp_path):
+    """Klik w dowolne miejsce → najbliższy widoczny punkt (nie za ścianą, nie bliżej własnych stóp)."""
+    from conftest import js, make_test_pano, pump_until
+    from yourlittlestep.viewer_widget import ViewerWidget
+
+    a = make_test_pano(tmp_path / "a.jpg")
+    eye = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    sc = lambda x, y: {"heading_deg": 0.0, "position": [x, y, 1.3], "rotation": eye, "ceiling": 2.6, "links": []}  # noqa: E731
+    tour = {"start": "A", "walls": [[-3, 2.0, 3, 2.0, 2.6]],
+            "scenes": {"A": sc(0, 0), "B": sc(1.5, 0), "C": sc(1.4, 2.6), "D": sc(-2.0, 0.5)}}
+    view = ViewerWidget()
+    view.resize(600, 400)
+    view.show()
+    events = []
+    view.scene_changed.connect(events.append)
+    view.set_tour(tour)
+    for k in "ABCD":
+        view.set_scene_url(k, a)
+    view.show_scene("A")
+    assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded")
+    assert js(view, "(window.ylsViewer.walkTo(0.1, -0.1), 1)") == 1
+    pump_until(lambda: False, 0.5)
+    assert events == ["A"]  # najbliżej własnych stóp → zostajemy
+    js(view, "(window.ylsViewer.walkTo(1.3, 2.4), 1)")  # C jest najbliżej, ale za ścianą → B
+    assert pump_until(lambda: events == ["A", "B"], 10), events

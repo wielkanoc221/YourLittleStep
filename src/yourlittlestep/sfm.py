@@ -38,9 +38,10 @@ class SfmParams:
 
 
 Progress = Callable[[str, float, str], None]  # (etap, 0..1 całości, opis)
-STAGES = [("prep", 0.15, "Przygotowanie zdjęć"), ("features", 0.45, "Wykrywanie cech"),
-          ("matching", 0.25, "Dopasowywanie zdjęć"), ("mapping", 0.08, "Wyznaczanie pozycji"),
-          ("analysis", 0.03, "Analiza i skala"), ("layout", 0.04, "Obrys pomieszczeń")]
+STAGES = [("prep", 0.12, "Przygotowanie zdjęć"), ("features", 0.36, "Wykrywanie cech"),
+          ("matching", 0.20, "Dopasowywanie zdjęć"), ("mapping", 0.06, "Wyznaczanie pozycji"),
+          ("analysis", 0.02, "Analiza i skala"), ("layout", 0.04, "Obrys pomieszczeń"),
+          ("furniture", 0.20, "Meble 3D")]
 
 
 def _stage_base(stage: str) -> tuple[float, float, str]:
@@ -121,6 +122,12 @@ def _rekey_layout(L: dict, m: dict) -> dict:
         "removed_edges": [[g(a), g(b)] for a, b in L["removed_edges"]],
         "room_of": {g(k): v for k, v in L["room_of"].items()},
     }
+
+
+def _rekey_furniture(F: dict, m: dict) -> dict:
+    g = lambda k: m.get(k, k)  # noqa: E731
+    return {**F, "rooms": {rid: {**r, "tex_cams": [g(c) for c in r["tex_cams"]]} for rid, r in F["rooms"].items()},
+            "depth": {g(k): v for k, v in F["depth"].items()}}
 
 
 def _rekey_tour(t: dict, m: dict) -> dict:
@@ -674,6 +681,17 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
         stats["doors"] = len(layout["openings"])
         stats["area_m2"] = round(sum(r["area_m2"] for r in layout["rooms"]), 2)
         stats["walls_removed_links"] = len(layout["removed_edges"])
+    furniture = None
+    if layout is not None:
+        from yourlittlestep.furniture import build_furniture
+
+        _emit(progress, "furniture", 0.0)
+        try:
+            furniture = build_furniture(work, pp["poses"], layout, tour["duplicates"], lambda f: _emit(progress, "furniture", f))
+        except Exception as e:  # noqa: BLE001 — meble są dodatkiem: błąd nie może zatrzymać reszty
+            warnings.append(f"Meble 3D niedostępne: {e}")
+        if furniture:
+            stats["furniture_m2"] = round(sum(r["area_m2"] for r in furniture["rooms"].values()), 2)
     stats["tour_links"] = len(tour["edges"])
     stats["tour_duplicates"] = len(tour["duplicates"])
     stats["tour_components"] = tour["components"]
@@ -686,7 +704,8 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
     stats["approximate"] = [g(k) for k in stats["approximate"]]
     result = {"signature": sig, "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
               "poses": {g(k): v for k, v in pp["poses"].items()},
-              "tour": _rekey_tour(tour, sid_of), "layout": _rekey_layout(layout, sid_of) if layout else None, "pairs": [[g(a), g(b), n] for (a, b), n in pairs.items()],
+              "tour": _rekey_tour(tour, sid_of), "layout": _rekey_layout(layout, sid_of) if layout else None,
+              "furniture": _rekey_furniture(furniture, sid_of) if furniture else None, "pairs": [[g(a), g(b), n] for (a, b), n in pairs.items()],
               "missing": [g(k) for k in missing], "stats": stats, "warnings": warnings, "points_file": str(work / "points.npz")}
     (work / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     _emit(progress, "layout", 1.0, "Gotowe")

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 
-export type DhRoom = { id: string; name?: string; polygon: number[][]; ceiling: number; area?: number; scenes: string[] };
+export type DhRoom = { id: string; name?: string; polygon: number[][]; ceiling: number; area?: number; scenes: string[]; tex_cams?: string[] };
 export type DhScene = { position?: number[]; rotation?: number[][]; hidden?: boolean; name?: string };
 export type DhInput = {
   rooms: DhRoom[];
@@ -24,6 +24,8 @@ void main() {
 
 const FRAG = /* glsl */ `
 uniform sampler2D uTex0; uniform sampler2D uTex1; uniform sampler2D uTex2; uniform sampler2D uTex3;
+uniform sampler2D uDep0; uniform sampler2D uDep1; uniform sampler2D uDep2; uniform sampler2D uDep3;
+uniform float uHasDep[${MAX_CAMS}];
 uniform vec3 uCam[${MAX_CAMS}];
 uniform mat3 uRt[${MAX_CAMS}];   // panorama ← świat
 uniform float uOn[${MAX_CAMS}];  // 1 = tekstura wczytana
@@ -31,7 +33,7 @@ uniform float uOpacity;
 uniform vec3 uFallback;
 varying vec3 vW;
 
-vec4 samplePano(sampler2D t, vec3 c, mat3 Rt, out float w) {
+vec4 samplePano(sampler2D t, sampler2D dep, float hasDep, vec3 c, mat3 Rt, out float w) {
   vec3 d = Rt * (vW - c);
   float r = max(length(d), 1e-4);
   float yaw = atan(d.x, d.y);
@@ -44,16 +46,21 @@ vec4 samplePano(sampler2D t, vec3 c, mat3 Rt, out float w) {
   // waga: zdecydowanie najbliższa kamera (mniej podwójnych obrazów mebli); okolice nadiru (statyw) wygaszone
   float q = 1.0 / (r + 0.15);
   w = q * q * q * q * q * q * (0.002 + smoothstep(-1.36, -1.05, pitch));
+  // test zasłonięcia: kamera widzi ten punkt tylko, jeśli nic nie stoi bliżej na tym promieniu
+  if (hasDep > 0.5) {
+    float dm = texture(dep, uv).r;
+    if (r > dm + 0.06 + 0.03 * r) w *= 0.0005;
+  }
   return textureGrad(t, uv, dx, dy);
 }
 
 void main() {
   vec3 acc = vec3(0.0); float ws = 0.0; float w;
   vec4 c;
-  if (uOn[0] > 0.5) { c = samplePano(uTex0, uCam[0], uRt[0], w); acc += c.rgb * w; ws += w; }
-  if (uOn[1] > 0.5) { c = samplePano(uTex1, uCam[1], uRt[1], w); acc += c.rgb * w; ws += w; }
-  if (uOn[2] > 0.5) { c = samplePano(uTex2, uCam[2], uRt[2], w); acc += c.rgb * w; ws += w; }
-  if (uOn[3] > 0.5) { c = samplePano(uTex3, uCam[3], uRt[3], w); acc += c.rgb * w; ws += w; }
+  if (uOn[0] > 0.5) { c = samplePano(uTex0, uDep0, uHasDep[0], uCam[0], uRt[0], w); acc += c.rgb * w; ws += w; }
+  if (uOn[1] > 0.5) { c = samplePano(uTex1, uDep1, uHasDep[1], uCam[1], uRt[1], w); acc += c.rgb * w; ws += w; }
+  if (uOn[2] > 0.5) { c = samplePano(uTex2, uDep2, uHasDep[2], uCam[2], uRt[2], w); acc += c.rgb * w; ws += w; }
+  if (uOn[3] > 0.5) { c = samplePano(uTex3, uDep3, uHasDep[3], uCam[3], uRt[3], w); acc += c.rgb * w; ws += w; }
   vec3 col = ws > 0.0 ? acc / ws : uFallback;
   gl_FragColor = vec4(col, uOpacity);
   #include <colorspace_fragment>
@@ -87,6 +94,8 @@ export class Dollhouse {
   readonly radius: number;
   private mats: THREE.ShaderMaterial[] = [];
   private roomCams = new Map<string, string[]>();
+  private roomMat = new Map<string, THREE.ShaderMaterial>();
+  private furniture = new Map<string, THREE.Mesh>();
   private lines: THREE.LineSegments;
   labels: { el: HTMLDivElement; p: THREE.Vector3 }[] = [];
 
@@ -96,7 +105,7 @@ export class Dollhouse {
     const byRoom = new Map<string, THREE.ShaderMaterial>();
     const box = new THREE.Box3();
     for (const r of data.rooms) {
-      const cams = pickCams(r.scenes, data.scenes);
+      const cams = r.tex_cams?.length ? r.tex_cams.slice(0, MAX_CAMS) : pickCams(r.scenes, data.scenes);
       this.roomCams.set(r.id, cams);
       const uCam: THREE.Vector3[] = [], uRt: THREE.Matrix3[] = [], uOn: number[] = [];
       for (let k = 0; k < MAX_CAMS; k++) {
@@ -112,11 +121,14 @@ export class Dollhouse {
         vertexShader: VERT, fragmentShader: FRAG, transparent: true, side: THREE.FrontSide,
         uniforms: {
           uTex0: { value: blank }, uTex1: { value: blank }, uTex2: { value: blank }, uTex3: { value: blank },
+          uDep0: { value: blank }, uDep1: { value: blank }, uDep2: { value: blank }, uDep3: { value: blank },
+          uHasDep: { value: [0, 0, 0, 0] },
           uCam: { value: uCam }, uRt: { value: uRt }, uOn: { value: uOn }, uOpacity: { value: 1 },
           uFallback: { value: new THREE.Color(0xd9d6d0) },
         },
       });
       byRoom.set(r.id, m);
+      this.roomMat.set(r.id, m);
       this.mats.push(m);
       // podłoga (wielokąt CCW w świecie → kształt XY; obrót do płaszczyzny XZ three, normalna w górę)
       const shape = new THREE.Shape(r.polygon.map((v) => new THREE.Vector2(v[0], v[1])));
@@ -191,6 +203,33 @@ export class Dollhouse {
       const u = this.mats[ri].uniforms;
       u[`uTex${k}`].value = tex;
       u.uOn.value[k] = 1;
+    });
+  }
+
+  /** Siatka mebli pokoju (wierzchołki świata, trójkąty CCW z góry) — ten sam materiał co pokój. */
+  setFurniture(roomId: string, verts: Float32Array, tris: Uint32Array) {
+    const m = this.roomMat.get(roomId);
+    if (!m) return;
+    this.furniture.get(roomId)?.geometry.dispose();
+    const p = new Float32Array(verts.length);
+    for (let i = 0; i < verts.length; i += 3) { p[i] = verts[i]; p[i + 1] = verts[i + 2]; p[i + 2] = -verts[i + 1]; }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(p, 3));
+    g.setIndex(new THREE.BufferAttribute(tris, 1));
+    const old = this.furniture.get(roomId);
+    if (old) this.group.remove(old);
+    const mesh = new THREE.Mesh(g, m);
+    this.furniture.set(roomId, mesh);
+    this.group.add(mesh);
+  }
+
+  setDepth(sceneId: string, tex: THREE.Texture) {
+    this.data.rooms.forEach((r, ri) => {
+      const k = (this.roomCams.get(r.id) ?? []).indexOf(sceneId);
+      if (k < 0) return;
+      const u = this.mats[ri].uniforms;
+      u[`uDep${k}`].value = tex;
+      u.uHasDep.value[k] = 1;
     });
   }
 

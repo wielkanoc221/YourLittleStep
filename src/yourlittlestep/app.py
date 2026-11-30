@@ -192,6 +192,7 @@ class MainWindow(QMainWindow):
         self._sent_urls.clear()
         self._sent_w.clear()
         self.viewer.set_tour(self.project.viewer_tour())
+        self.viewer.set_furniture(self.project.furniture)
         self.plan.set_edges((self.project.tour or {}).get("edges"))
         self.plan.set_layout(self.project.layout)
 

@@ -185,6 +185,11 @@ export class PanoViewer {
   private dhTex = new Map<string, THREE.Texture>();
   private controls: OrbitControls;
   private flying = false;
+  private furn: { rooms: Record<string, { mesh: string }>; depth: Record<string, string>; depth_size: number[] } | null = null;
+  private furnLoaded = new Map<string, { verts: Float32Array; tris: Uint32Array }>();
+  private depthTex = new Map<string, THREE.Texture>();
+  private cursor: THREE.Mesh;
+  private aim: TourLink | null = null; // punkt, do którego prowadzi kliknięcie w bieżące miejsce
   private tasks: ((now: number) => boolean)[] = []; // animacje: zwracają true po zakończeniu
 
   constructor(private el: HTMLElement, private onState?: (s: ViewerState) => void) {
@@ -196,6 +201,12 @@ export class PanoViewer {
     this.camera = new THREE.PerspectiveCamera(this.baseFov, 1, 0.02, 200);
     this.hotspots.renderOrder = 10;
     this.scene.add(this.hotspots);
+    // wskaźnik pod kursorem (pierścień na podłodze)
+    this.cursor = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.19, 48),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.0, depthTest: false, depthWrite: false }));
+    this.cursor.rotation.x = -Math.PI / 2;
+    this.cursor.renderOrder = 11;
+    this.scene.add(this.cursor);
     this.label = document.createElement("div");
     this.label.className = "yls-label";
     el.appendChild(this.label);
@@ -261,6 +272,34 @@ export class PanoViewer {
     }).catch(() => undefined);
   }
 
+  /** Meble 3D: siatki per pokój i mapy głębi kamer (pliki binarne). */
+  setFurniture(f: { rooms: Record<string, { mesh: string }>; depth: Record<string, string>; depth_size: number[] }) {
+    this.furn = f;
+    for (const [rid, r] of Object.entries(f.rooms)) {
+      fetch(r.mesh).then((x) => x.arrayBuffer()).then((buf) => {
+        const dv = new DataView(buf);
+        const nv = dv.getInt32(0, true), ni = dv.getInt32(4, true);
+        const verts = new Float32Array(buf, 8, nv * 3);
+        const tris = new Uint32Array(buf.slice(8 + nv * 12, 8 + nv * 12 + ni * 4));
+        this.furnLoaded.set(rid, { verts, tris });
+        this.dh?.setFurniture(rid, verts, tris);
+      }).catch(() => undefined);
+    }
+    const [w, h] = f.depth_size;
+    for (const [sid, url] of Object.entries(f.depth)) {
+      fetch(url).then((x) => x.arrayBuffer()).then((buf) => {
+        const t = new THREE.DataTexture(new Uint16Array(buf), w, h, THREE.RedFormat, THREE.HalfFloatType);
+        t.minFilter = THREE.LinearFilter;
+        t.magFilter = THREE.LinearFilter;
+        t.wrapS = THREE.RepeatWrapping;
+        t.needsUpdate = true;
+        this.depthTex.get(sid)?.dispose();
+        this.depthTex.set(sid, t);
+        this.dh?.setDepth(sid, t);
+      }).catch(() => undefined);
+    }
+  }
+
   hasDollhouse() {
     return !!(this.tour.rooms?.length && this.tour.walls?.length && this.tour.wall_rooms?.length);
   }
@@ -270,6 +309,8 @@ export class PanoViewer {
     this.dh = new Dollhouse({ rooms: this.tour.rooms!, walls: this.tour.walls!, wall_rooms: this.tour.wall_rooms!,
       lintels: this.tour.lintels ?? [], scenes: this.tour.scenes }, this.hsTex, this.el);
     this.scene.add(this.dh.group);
+    for (const [rid, f] of this.furnLoaded) this.dh.setFurniture(rid, f.verts, f.tris);
+    for (const [sid, t] of this.depthTex) this.dh.setDepth(sid, t);
     for (const id of this.dh.neededScenes()) {
       const t = this.dhTex.get(id);
       const known = this.tour.scenes[id]?.dh_url;
@@ -317,9 +358,17 @@ export class PanoViewer {
     });
   }
 
+  /** Idź do punktu najbliższego miejscu (x, y) w świecie — jak kliknięcie podłogi. */
+  async walkTo(x: number, y: number) {
+    const l = this.nearestTo([x, y]);
+    if (l) await this.goTo(l);
+    return l?.to ?? null;
+  }
+
   private async toDollhouse() {
     const dh = this.ensureDollhouse();
     if (!dh) return;
+    (this.cursor.material as THREE.MeshBasicMaterial).opacity = 0;
     this.clearHotspots();
     const n = this.sceneId ? this.nodes.get(this.sceneId) : undefined;
     this.updateCamera();
@@ -425,6 +474,7 @@ export class PanoViewer {
     this.busy = true;
     this.hover = null;
     this.label.style.opacity = "0";
+    (this.cursor.material as THREE.MeshBasicMaterial).opacity = 0;
     try {
       const tex = await this.texture(link.to);
       const pa = A.position ?? [0, 0, DEFAULT_H], pb = B.position ?? pa;
@@ -839,6 +889,42 @@ export class PanoViewer {
     this.renderer.render(this.scene, this.camera);
   }
 
+  /** Punkt świata (x, y) na podłodze, który wskazuje kursor: przecięcie z bryłą bieżącej panoramy. */
+  private floorTarget(e: PointerEvent): number[] | null {
+    const n = this.sceneId ? this.nodes.get(this.sceneId) : undefined;
+    if (!n) return null;
+    const r = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    this.updateCamera();
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    n.group.updateMatrixWorld(true);
+    const hit = this.raycaster.intersectObject(n.mesh, false)[0];
+    if (!hit) return null;
+    const w = [hit.point.x, -hit.point.z, hit.point.y]; // three → świat
+    const eye = [this.eye.x, -this.eye.z];
+    if (w[2] > 0.1) {
+      // ściana / mebel: punkt na podłodze 30 cm przed nim (w stronę kamery)
+      const dx = eye[0] - w[0], dy = eye[1] - w[1], d = Math.hypot(dx, dy) || 1;
+      return [w[0] + (dx / d) * Math.min(0.3, d), w[1] + (dy / d) * Math.min(0.3, d)];
+    }
+    return [w[0], w[1]];
+  }
+
+  /** Najbliższy widoczny punkt spaceru do wskazanego miejsca (bez bieżącego). */
+  private nearestTo(p: number[]): TourLink | null {
+    let best: TourLink | null = null, bd = Infinity;
+    for (const l of this.visibleLinks()) {
+      const b = this.tour.scenes[l.to]?.position;
+      if (!b) continue;
+      const d = Math.hypot(b[0] - p[0], b[1] - p[1]);
+      if (d < bd) { bd = d; best = l; }
+    }
+    // bliżej własnych stóp niż jakiegokolwiek punktu → zostajemy
+    const cur = this.sceneId ? this.tour.scenes[this.sceneId]?.position : null;
+    if (cur && Math.hypot(cur[0] - p[0], cur[1] - p[1]) < bd) return null;
+    return best;
+  }
+
   private pick(e: PointerEvent): THREE.Object3D | null {
     const r = this.renderer.domElement.getBoundingClientRect();
     this.pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
@@ -871,6 +957,11 @@ export class PanoViewer {
       if (drag && drag.moved < 6 && !this.busy) {
         const h = this.pick(e);
         if (h) void this.goTo(h.userData.link as TourLink);
+        else {
+          const p = this.floorTarget(e);
+          const l = p ? this.nearestTo(p) : null;
+          if (l) void this.goTo(l);
+        }
       }
       drag = null;
     });
@@ -898,12 +989,21 @@ export class PanoViewer {
         drag.x = e.clientX;
         drag.y = e.clientY;
       }
-      const h = drag || this.busy ? null : this.pick(e);
+      let h = drag || this.busy ? null : this.pick(e);
+      if (!h && !drag && !this.busy) {
+        const p = this.floorTarget(e);
+        this.aim = p ? this.nearestTo(p) : null;
+        const cm = this.cursor.material as THREE.MeshBasicMaterial;
+        if (p) { this.cursor.position.copy(toThree([p[0], p[1], 0.006])); cm.opacity = this.aim ? 0.55 : 0.25; }
+        else cm.opacity = 0;
+        if (this.aim) h = this.hotspots.children.find((x) => (x.userData.link as TourLink).to === this.aim!.to) ?? null;
+      } else (this.cursor.material as THREE.MeshBasicMaterial).opacity = 0;
       if (h !== this.hover) {
         this.hover = h;
         c.style.cursor = h ? "pointer" : "grab";
         if (h) {
           const l = h.userData.link as TourLink;
+          void l;
           const name = this.tour.scenes[l.to]?.name ?? l.to;
           this.label.textContent = `${name} · ${l.distance.toFixed(1).replace(".", ",")} m`;
           this.label.style.opacity = "1";

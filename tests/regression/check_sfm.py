@@ -61,5 +61,13 @@ if L:
         by = {tuple(sorted(x[-3:] for x in r["scenes"]))[0]: r for r in rooms}
         check(by.get("024") and set(s[-3:] for s in by["024"]["scenes"]) == {"024", "025", "026", "027"}, "salon = 024–027")
         check(by.get("041") and len(by["041"]["scenes"]) == 7, "sypialnia = 041–047")
+F = res.get("furniture")
+check(F is not None, "meble 3D wygenerowane")
+if F and not subset:
+    tot = sum(r["area_m2"] for r in F["rooms"].values())
+    check(2.0 <= tot <= 6.5, f"powierzchnia mebli {tot:.2f} m² ∈ [2; 6,5]")
+    bed = next((F["rooms"][rid] for rid in F["rooms"] if any(s.endswith("041") for s in next(r["scenes"] for r in L["rooms"] if r["id"] == rid))), None)
+    check(bed is not None and bed["area_m2"] >= 0.8, f"sypialnia: meble (łóżko) {bed['area_m2'] if bed else 0} m² ≥ 0,8")
+    check(len(F["depth"]) >= 10, f"mapy głębi kamer: {len(F['depth'])}")
 print(f"czas: {st['duration_s']} s")
 sys.exit(1 if fails else 0)

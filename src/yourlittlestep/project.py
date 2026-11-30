@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import ExifTags, Image
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 PROJECT_SUFFIX = ".ylsproj"
 IMAGE_SUFFIXES = {".jpg", ".jpeg"}
 
@@ -56,6 +56,8 @@ class Project:
     tour: dict | None = None
     # Rzut: {"rooms": [{id, polygon, area_m2, ceiling_m, scenes}], "openings", "walls", "manhattan_deg"}
     layout: dict | None = None
+    # Meble 3D: {"rooms": {rid: {mesh, area_m2, tex_cams}}, "depth": {scene: plik}, "depth_size"}
+    furniture: dict | None = None
     schema_version: int = SCHEMA_VERSION
     path: Path | None = field(default=None, repr=False, compare=False)
 
@@ -104,6 +106,7 @@ class Project:
         self.reconstruction = {k: result[k] for k in ("signature", "created_at", "stats", "warnings", "missing", "points_file")}
         self.tour = result.get("tour")
         self.layout = result.get("layout")
+        self.furniture = result.get("furniture")
 
     def viewer_tour(self) -> dict:
         """Dane spaceru dla viewera: wszystkie sceny (nazwa), linki tylko dla scen w grafie."""
@@ -128,9 +131,12 @@ class Project:
             out["wall_rooms"] = self.layout.get("wall_rooms", [])
             out["lintels"] = self.layout.get("lintels", [])
             hidden = {s.id for s in self.scenes if self.duplicate_of(s.id)}
+            fr = (self.furniture or {}).get("rooms", {})
             out["rooms"] = [{"id": r["id"], "name": r.get("name") or r["id"], "polygon": r["polygon"],
                              "ceiling": r["ceiling_m"], "area": r["area_m2"],
-                             "scenes": [x for x in r["scenes"] if x not in hidden]} for r in self.layout["rooms"]]
+                             "scenes": [x for x in r["scenes"] if x not in hidden],
+                             **({"tex_cams": fr[r["id"]]["tex_cams"]} if r["id"] in fr else {})}
+                            for r in self.layout["rooms"]]
         return out
 
     def room_of(self, scene_id: str) -> dict | None:
@@ -143,6 +149,7 @@ class Project:
         return ((self.tour or {}).get("duplicates") or {}).get(scene_id)
 
     def clear_reconstruction(self) -> None:
+        self.furniture = None
         self.layout = None
         self.tour = None
         self.reconstruction = None
@@ -178,6 +185,7 @@ class Project:
             reconstruction=d.get("reconstruction"),
             tour=d.get("tour"),
             layout=d.get("layout"),
+            furniture=d.get("furniture"),
             schema_version=d["schema_version"],
         )
         p.path = Path(path).resolve()
@@ -211,7 +219,12 @@ def _v3_to_v4(d: dict) -> dict:
     return d
 
 
-MIGRATIONS = {0: _v0_to_v1, 1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4}
+def _v4_to_v5(d: dict) -> dict:
+    d.setdefault("furniture", None)
+    return d
+
+
+MIGRATIONS = {0: _v0_to_v1, 1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5}
 
 
 def migrate(d: dict) -> dict:

@@ -11,6 +11,7 @@ dependencies = [
     "onnxruntime==1.32.0",
     "shapely==2.1.2",
     "opencv-python-headless>=5.1.0.95",
+    "scipy>=1.14",
 ]
 
 [project.scripts]

@@ -36,7 +36,9 @@ declare global {
       setTour(t: Tour): void;
       setSceneUrl(id: string, url: string): void;
       setSceneDhUrl(id: string, url: string): void;
+      setFurniture(f: { rooms: Record<string, { mesh: string }>; depth: Record<string, string>; depth_size: number[] }): void;
       setMode(m: Mode, sceneId?: string): Promise<void>;
+      walkTo(x: number, y: number): Promise<string | null>;
       showScene(id: string, opts?: { yaw?: number; pitch?: number; keepView?: boolean; fadeMs?: number }): Promise<void>;
       goToLink(to: string): Promise<void>;
       setView(y: number, p: number, f?: number): void;
@@ -53,7 +55,9 @@ window.ylsViewer = {
   setTour: (t) => viewer?.setTour(t),
   setSceneUrl: (id, url) => viewer?.setSceneUrl(id, url),
   setSceneDhUrl: (id, url) => viewer?.setSceneDhUrl(id, url),
+  setFurniture: (f) => viewer?.setFurniture(f),
   setMode: async (m, id) => { await viewer?.setMode(m, id); },
+  walkTo: async (x, y) => (await viewer?.walkTo(x, y)) ?? null,
   showScene: async (id, o) => { await viewer?.showScene(id, o); },
   goToLink: async (to) => {
     const v = viewer as any;

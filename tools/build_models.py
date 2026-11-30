@@ -1,6 +1,7 @@
 """Buduje modele ML aplikacji (powtarzalnie, z weryfikacją sum kontrolnych).
 
 HorizonNet (ResNet34, wagi ZInD) → src/yourlittlestep/models/horizonnet_zind.onnx
+Depth Anything V2 Small (Apache-2.0, ONNX) → src/yourlittlestep/models/depth_anything_v2_small.onnx
 
 Uruchomienie (PyTorch tylko do eksportu, nie trafia do aplikacji):
   uv run --no-project --index https://download.pytorch.org/whl/cpu \\
@@ -21,6 +22,29 @@ CACHE = ROOT / "tools" / ".cache"
 HF_REV = "4eda3f5b7feea790c41b80db0e5557a8d30807cf"
 WEIGHTS_URL = f"https://huggingface.co/sunset1995/HorizonNet/resolve/{HF_REV}/resnet50_rnn__zind.pth"
 WEIGHTS_SHA256 = "b9607cea9c8fa447592bf8e6de511d9359dbd942ebc3996809f81f31b5282c8b"
+
+
+DA_OUT = ROOT / "src" / "yourlittlestep" / "models" / "depth_anything_v2_small.onnx"
+DA_REV = "4472b7362082ad9968fee890ca0f1e5aca36b93d"
+DA_URL = f"https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/{DA_REV}/onnx/model.onnx"
+DA_SHA256 = "afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c"
+
+
+def fetch_depth() -> None:
+    """Depth Anything V2 Small (Apache-2.0), gotowy ONNX — tylko pobranie i weryfikacja."""
+    if DA_OUT.exists() and sha256(DA_OUT) == DA_SHA256:
+        print("Model głębi już istnieje:", DA_OUT)
+        return
+    DA_OUT.parent.mkdir(parents=True, exist_ok=True)
+    tmp = DA_OUT.with_suffix(".tmp")
+    print("Pobieranie modelu głębi…", DA_URL, flush=True)
+    urllib.request.urlretrieve(DA_URL, tmp)
+    got = sha256(tmp)
+    if got != DA_SHA256:
+        tmp.unlink()
+        sys.exit(f"Zła suma kontrolna modelu głębi: {got}")
+    tmp.replace(DA_OUT)
+    print(f"OK {DA_OUT} ({DA_OUT.stat().st_size / 1e6:.0f} MB)")
 
 
 def sha256(p: Path) -> str:
@@ -83,5 +107,6 @@ if __name__ == "__main__":
             st.reconfigure(encoding="utf-8", errors="replace")
     if OUT.exists() and "--force" not in sys.argv:
         print("Model już istnieje:", OUT)
-    else:
+    elif "--depth-only" not in sys.argv:
         export(fetch())
+    fetch_depth()

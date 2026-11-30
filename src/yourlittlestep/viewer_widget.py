@@ -77,6 +77,17 @@ class ViewerWidget(QWebEngineView):
         url = self.handler.add_media(file_path)
         self.run_js(f"window.ylsViewer.setSceneDhUrl({json.dumps(scene_id)}, {json.dumps(url)})")
 
+    def set_furniture(self, furniture: dict | None) -> None:
+        """Pliki mebli (siatki, mapy głębi) → adresy yls://media dla viewera."""
+        if not furniture:
+            return
+        from pathlib import Path
+
+        rooms = {rid: {"mesh": self.handler.add_media(Path(r["mesh"]))} for rid, r in furniture["rooms"].items()
+                 if Path(r["mesh"]).exists()}
+        depth = {sid: self.handler.add_media(Path(p)) for sid, p in furniture["depth"].items() if Path(p).exists()}
+        self.run_js(f"window.ylsViewer.setFurniture({json.dumps({'rooms': rooms, 'depth': depth, 'depth_size': furniture['depth_size']})})")
+
     def set_mode(self, mode: str) -> None:
         self.run_js(f"window.ylsViewer.setMode({json.dumps(mode)})")
 

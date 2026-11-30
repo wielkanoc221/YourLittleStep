@@ -55,7 +55,7 @@ class SchemeHandler(QWebEngineUrlSchemeHandler):
         if path is None or not path.is_file():
             job.fail(QWebEngineUrlRequestJob.Error.UrlNotFound)
             return
-        mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"  # .bin → dane binarne (meble)
         buf = QBuffer(parent=job)
         buf.setData(QByteArray(path.read_bytes()))
         buf.open(QIODevice.OpenModeFlag.ReadOnly)
