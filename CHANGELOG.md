@@ -4,6 +4,15 @@ Format: `MAJOR.MINOR.PATCH`. Nowy krok planu → MINOR, poprawka → PATCH. Każ
 numer buildu z CI i skrót commita (np. `0.8.0 (build 142, a1b2c3d)`), widoczne w *Pomoc → O programie*.
 Wersje do 0.7.1 nadane wstecz (tagi w git wskazują odpowiednie commity).
 
+## 0.9.0 — 2026-12-02
+- Automatyczny retusz panoram (krok 8): statyw usuwany z nadiru (LaMa, Apache-2.0) albo zastępowany logo,
+  automatyczne rozmycie twarzy (YuNet, MIT) — w spacerze, dollhouse i (w przyszłości) eksporcie web.
+- *Projekt → Retusz…*: tryb statywu, zasięg od nadiru, logo, rozmycie twarzy; ustawienia zapisywane w projekcie.
+- Retusz liczony raz na zdjęcie i trzymany w cache (rozgrzewany w tle po przetworzeniu).
+- Oryginalne zdjęcia bez zmian (retusz niedestrukcyjny).
+- Rozgrzewanie retuszu w osobnej kolejce tła — bieżąca scena wczytuje się od razu.
+- Poprawka: menu *Pomoc* dublowało się po każdym przetworzeniu.
+
 ## 0.8.0 — 2026-12-02
 - Wersjonowanie aplikacji: jedno źródło numeru (`src/yourlittlestep/__init__.py`), numer buildu i commit z CI,
   wersja w tytule okna, w *Pomoc → O programie*, we właściwościach pliku `.exe`, w nazwie artefaktu CI,

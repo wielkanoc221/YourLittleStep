@@ -14,8 +14,19 @@ def pump(cond, timeout=10):
 
 
 def test_window_title(qapp):
+    from yourlittlestep import __version__
+
     win = MainWindow()
-    assert "YourLittleStep" in win.windowTitle()
+    assert "YourLittleStep" in win.windowTitle() and __version__ in win.windowTitle()
+
+
+def test_menu_has_single_help_after_processing_end(qapp):
+    """Regresja: koniec przetwarzania nie może dokładać kolejnego menu Pomoc."""
+    win = MainWindow()
+    win._sfm_end("x")
+    win._sfm_end("y")
+    titles = [a.text() for a in win.menuBar().actions()]
+    assert titles.count("Pomo&c") == 1, titles
 
 
 def test_import_folder_edit_save_reopen(qapp, pano_folder, tmp_path):

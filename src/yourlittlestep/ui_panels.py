@@ -1,6 +1,8 @@
 """Panele boczne: lista scen, właściwości sceny, stos operacji, profil sprzętu."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
@@ -265,6 +267,53 @@ class ScenePanel(QWidget):
         if self.scene and v != self.scene.floor:
             self.scene.floor = v
             self.edited.emit(self.scene.id, False)
+
+
+class RetouchDialog(QDialog):
+    """Retusz całego projektu: statyw (usuń / logo / bez zmian), rozmycie twarzy."""
+
+    MODES = [("inpaint", "Usuń statyw (wypełnij podłogą)"), ("logo", "Logo w miejscu statywu"), ("none", "Bez zmian")]
+
+    def __init__(self, settings: dict, parent=None):
+        from PySide6.QtWidgets import QCheckBox, QComboBox, QFileDialog
+
+        super().__init__(parent)
+        self.setWindowTitle("Retusz")
+        self._logo = settings.get("logo")
+        f = QFormLayout(self)
+        self.mode = QComboBox()
+        for k, label in self.MODES:
+            self.mode.addItem(label, k)
+        self.mode.setCurrentIndex(max(0, [k for k, _ in self.MODES].index(settings.get("nadir", "inpaint"))))
+        self.cap = QDoubleSpinBox()
+        self.cap.setRange(5.0, 30.0)
+        self.cap.setSuffix(" °")
+        self.cap.setValue(float(settings.get("nadir_cap_deg", 14.0)))
+        self.logo_btn = QPushButton(Path(self._logo).name if self._logo else "Wybierz logo (PNG)…")
+        self.logo_btn.clicked.connect(lambda: self._pick_logo(QFileDialog))
+        self.faces = QCheckBox("Rozmywaj twarze (zdjęcia, ludzie)")
+        self.faces.setChecked(bool(settings.get("faces", True)))
+        f.addRow("Statyw", self.mode)
+        f.addRow("Zasięg od nadiru", self.cap)
+        f.addRow("Logo", self.logo_btn)
+        f.addRow("Prywatność", self.faces)
+        note = QLabel("<small>Oryginalne zdjęcia nie są zmieniane — retusz dotyczy podglądu, dollhouse i eksportu.</small>")
+        note.setWordWrap(True)
+        f.addRow(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+    def _pick_logo(self, QFileDialog):
+        fn, _ = QFileDialog.getOpenFileName(self, "Logo do nadiru", "", "Obrazy (*.png *.jpg)")
+        if fn:
+            self._logo = fn
+            self.logo_btn.setText(Path(fn).name)
+
+    def result_settings(self) -> dict:
+        return {"nadir": self.mode.currentData(), "nadir_cap_deg": self.cap.value(), "faces": self.faces.isChecked(),
+                "logo": self._logo}
 
 
 class EquipmentDialog(QDialog):

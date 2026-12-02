@@ -11,7 +11,8 @@ Plan, decyzje i status kroków: `docs/PLAN.md`. Historia wersji: `CHANGELOG.md`.
   `viewer/package.json` musi mieć ten sam numer (pilnuje test `tests/test_version.py`).
 - `MAJOR.MINOR.PATCH`: nowy krok planu / funkcja → MINOR, poprawka → PATCH, przełom (np. wydanie 1.0) → MAJOR.
 - Każda zmiana trafiająca do `main`: podbij wersję, dopisz wpis na górze `CHANGELOG.md` (data, co się zmieniło
-  z punktu widzenia użytkownika), po zielonym CI dodaj tag `vX.Y.Z`.
+  z punktu widzenia użytkownika), po zielonym CI dodaj tag `vX.Y.Z` (jeśli sesja pozwala na push tagów; inaczej
+  numer w CHANGELOG + nazwa artefaktu CI są źródłem prawdy, a tagi wypycha użytkownik).
 - CI nadaje numer buildu i commit (`tools/write_build_info.py`); artefakt: `YourLittleStep-X.Y.Z-bN-win64`.
 - To samo dotyczy innych aplikacji / makiet w tym repo: każda ma swój numer wersji i wpis w historii.
 

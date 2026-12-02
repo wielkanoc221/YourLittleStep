@@ -2,6 +2,7 @@
 
 HorizonNet (ResNet34, wagi ZInD) → src/yourlittlestep/models/horizonnet_zind.onnx
 Depth Anything V2 Small (Apache-2.0, ONNX) → src/yourlittlestep/models/depth_anything_v2_small.onnx
+LaMa (Apache-2.0, ONNX) → models/lama_fp32.onnx; YuNet (MIT) → models/face_detection_yunet_2023mar.onnx
 
 Uruchomienie (PyTorch tylko do eksportu, nie trafia do aplikacji):
   uv run --no-project --index https://download.pytorch.org/whl/cpu \\
@@ -45,6 +46,33 @@ def fetch_depth() -> None:
         sys.exit(f"Zła suma kontrolna modelu głębi: {got}")
     tmp.replace(DA_OUT)
     print(f"OK {DA_OUT} ({DA_OUT.stat().st_size / 1e6:.0f} MB)")
+
+
+# Retusz: LaMa (inpainting statywu, Apache-2.0) i YuNet (detekcja twarzy, MIT)
+EXTRA = [
+    ("lama_fp32.onnx", "https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx",
+     "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6"),
+    ("face_detection_yunet_2023mar.onnx",
+     "https://huggingface.co/opencv/face_detection_yunet/resolve/3cc26e7f1014a5ee5d74a42acee58bafc9d0a310/face_detection_yunet_2023mar.onnx",
+     "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
+]
+
+
+def fetch_file(name: str, url: str, sha: str) -> None:
+    out = ROOT / "src" / "yourlittlestep" / "models" / name
+    if out.exists() and sha256(out) == sha:
+        print("Model już istnieje:", out)
+        return
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".tmp")
+    print("Pobieranie…", url, flush=True)
+    urllib.request.urlretrieve(url, tmp)
+    got = sha256(tmp)
+    if got != sha:
+        tmp.unlink()
+        sys.exit(f"Zła suma kontrolna {name}: {got}")
+    tmp.replace(out)
+    print(f"OK {out} ({out.stat().st_size / 1e6:.1f} MB)")
 
 
 def sha256(p: Path) -> str:
@@ -110,3 +138,5 @@ if __name__ == "__main__":
     elif "--depth-only" not in sys.argv:
         export(fetch())
     fetch_depth()
+    for name, url, sha in EXTRA:
+        fetch_file(name, url, sha)

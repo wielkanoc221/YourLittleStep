@@ -53,6 +53,7 @@ class MainWindow(QMainWindow):
         self._EquipmentDialog = EquipmentDialog
         self.resize(1400, 850)
         self.jobs = JobQueue(self)
+        self.bg_jobs = JobQueue(self, max_threads=1)  # praca „na zapas” (retusz) — nie blokuje bieżącej sceny
         self.jobs.error.connect(lambda e: self.statusBar().showMessage("Błąd zadania: " + e.splitlines()[-1], 8000))
         self.project = Project()
         self.dirty = False
@@ -65,6 +66,7 @@ class MainWindow(QMainWindow):
         self._syncing = False
         self._sent_urls: dict[str, str] = {}
         self._sent_w: dict[str, int] = {}
+        self._dh_sent: set[str] = set()
         self.setAcceptDrops(True)
 
         self.scene_list = SceneList()
@@ -143,6 +145,7 @@ class MainWindow(QMainWindow):
         self._act(m, "Za&kończ", self.close, QKeySequence.StandardKey.Quit)
         p = self.menuBar().addMenu("P&rojekt")
         self._act(p, "Profil &sprzętu…", self.edit_equipment)
+        self._act(p, "&Retusz…", self.edit_retouch)
         v = self.menuBar().addMenu("&Widok")
         self._act(v, "&Spacer", lambda: self.viewer.set_mode("pano"), "1")
         self._act(v, "&Dollhouse", lambda: self.viewer.set_mode("dollhouse"), "2")
@@ -270,6 +273,35 @@ class MainWindow(QMainWindow):
             if self.project.reconstruction and abs(old - self.project.equipment.camera_height_m) > 1e-6:
                 self.statusBar().showMessage("Zmieniono wysokość kamery: Przetwarzanie → Przetwórz (F5) przeliczy skalę w kilka sekund", 10000)
 
+    def edit_retouch(self):
+        from yourlittlestep.ui_panels import RetouchDialog
+
+        dlg = RetouchDialog(self.project.retouch, self)
+        if dlg.exec():
+            self.project.retouch = dlg.result_settings()
+            self.set_dirty()
+            # nowe podglądy (panorama + tekstury dollhouse) z nowym retuszem
+            self._sent_urls.clear()
+            self._sent_w.clear()
+            self._render_current()
+            for sid in list(self._dh_sent):
+                self._need_dh(sid)
+            self._warm_retouch()
+
+    def _warm_retouch(self):
+        """Retusz liczony raz na zdjęcie (łatka statywu, twarze) — rozgrzewamy cache w tle."""
+        from yourlittlestep import retouch as R
+
+        rt = {**R.DEFAULTS, **(self.project.retouch or {})}
+        for s in self.project.scenes:
+            src = self.project.abs_file(s)
+            if not src.exists():
+                continue
+            if rt["nadir"] == "inpaint":
+                self.bg_jobs.submit(R.nadir_patch, (src, cache_dir() / "retouch", float(rt["nadir_cap_deg"])))
+            if rt["faces"]:
+                self.bg_jobs.submit(R.detect_faces, (src, cache_dir() / "retouch"))
+
     # --- import ---
     def import_files_dialog(self):
         fns, _ = QFileDialog.getOpenFileNames(self, "Importuj zdjęcia 360", "", IMG_FILTER)
@@ -343,7 +375,8 @@ class MainWindow(QMainWindow):
         src = self.project.abs_file(s)
         if src.exists():
             ops = [type(o)(**vars(o)) for o in s.ops]
-            self.jobs.submit(panorama.make_preview, (src, cache_dir(), 2048, ops),
+            self._dh_sent.add(scene_id)
+            self.jobs.submit(panorama.make_preview, (src, cache_dir(), 2048, ops, dict(self.project.retouch)),
                              lambda path, sid=scene_id: self.viewer.set_scene_dh_url(sid, path), key=f"dh:{scene_id}")
 
     def _render(self, scene_id: str, width: int, key: str):
@@ -364,7 +397,7 @@ class MainWindow(QMainWindow):
             self._sent_w[sid] = w
             self.viewer.set_scene_url(sid, path)
 
-        self.jobs.submit(panorama.make_preview, (src, cache_dir(), width, ops), done, key=key)
+        self.jobs.submit(panorama.make_preview, (src, cache_dir(), width, ops, dict(self.project.retouch)), done, key=key)
 
     def _poll_view(self):
         if self.plan.isVisible() and self.plan.selected:
@@ -404,8 +437,6 @@ class MainWindow(QMainWindow):
             w.setVisible(False)
         self.act_process.setEnabled(True)
         self.act_cancel.setEnabled(False)
-        h_menu = self.menuBar().addMenu("Pomo&c")
-        self._act(h_menu, "&O programie", self.show_about)
         self.statusBar().showMessage(msg, 10000)
 
     def _sfm_done(self, result: dict):
@@ -418,6 +449,7 @@ class MainWindow(QMainWindow):
         if cur:
             self.viewer.show_scene(cur)
             self._render_current()
+        self._warm_retouch()
         st = result["stats"]
         rooms = f" · rzut: {st['rooms']} pomieszczeń, {st['area_m2']:.1f} m²".replace(".", ",") if st.get("rooms") else ""
         self._sfm_end(f"Pozycje: {st['registered']}/{st['total']} zdjęć w {st['duration_s']:.0f} s · "

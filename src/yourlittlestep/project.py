@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import ExifTags, Image
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 PROJECT_SUFFIX = ".ylsproj"
 IMAGE_SUFFIXES = {".jpg", ".jpeg"}
 
@@ -59,6 +59,8 @@ class Project:
     # Meble 3D: {"rooms": {rid: {mesh, area_m2, tex_cams}}, "depth": {scene: plik}, "depth_size"}
     furniture: dict | None = None
     app_version: str | None = None  # wersja aplikacji, która ostatnio zapisała projekt
+    # Retusz całego projektu: {"nadir": "inpaint"|"logo"|"none", "nadir_cap_deg", "faces": bool, "logo": ścieżka}
+    retouch: dict = field(default_factory=lambda: {"nadir": "inpaint", "nadir_cap_deg": 14.0, "faces": True, "logo": None})
     schema_version: int = SCHEMA_VERSION
     path: Path | None = field(default=None, repr=False, compare=False)
 
@@ -191,6 +193,7 @@ class Project:
             layout=d.get("layout"),
             furniture=d.get("furniture"),
             app_version=d.get("app_version"),
+            retouch=d.get("retouch") or {"nadir": "inpaint", "nadir_cap_deg": 14.0, "faces": True, "logo": None},
             schema_version=d["schema_version"],
         )
         p.path = Path(path).resolve()
@@ -229,7 +232,12 @@ def _v4_to_v5(d: dict) -> dict:
     return d
 
 
-MIGRATIONS = {0: _v0_to_v1, 1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5}
+def _v5_to_v6(d: dict) -> dict:
+    d.setdefault("retouch", {"nadir": "inpaint", "nadir_cap_deg": 14.0, "faces": True, "logo": None})
+    return d
+
+
+MIGRATIONS = {0: _v0_to_v1, 1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6}
 
 
 def migrate(d: dict) -> dict:

@@ -43,17 +43,20 @@ def _load_scaled(path: Path, max_w: int) -> Image.Image:
     return im
 
 
-def make_preview(path: Path, cache_dir: Path, max_w: int = PREVIEW_MAX_W, ops=None) -> Path:
-    """JPEG ≤ max_w z nałożonym stosem operacji. Cache po pliku + parametrach + stosie."""
+def make_preview(path: Path, cache_dir: Path, max_w: int = PREVIEW_MAX_W, ops=None, retouch: dict | None = None) -> Path:
+    """JPEG ≤ max_w: retusz projektu (statyw, twarze) + stos operacji sceny. Cache po pliku + parametrach."""
     from yourlittlestep import ops as ops_mod
+    from yourlittlestep import retouch as retouch_mod
 
     ops = ops or []
     ops_sig = json.dumps([asdict(o) for o in ops], sort_keys=True)
-    out = Path(cache_dir) / f"{_key(path, max_w, ops_sig)}.jpg"
+    rt_sig = json.dumps(retouch, sort_keys=True) if retouch else ""
+    out = Path(cache_dir) / f"{_key(path, max_w, ops_sig, rt_sig)}.jpg"
     if out.exists():
         return out
     out.parent.mkdir(parents=True, exist_ok=True)
-    im = ops_mod.render(_load_scaled(path, max_w), ops)
+    im = retouch_mod.apply(_load_scaled(path, max_w), Path(path), Path(cache_dir) / "retouch", retouch)
+    im = ops_mod.render(im, ops)
     tmp = out.with_suffix(".tmp")
     im.save(tmp, "JPEG", quality=92)
     tmp.replace(out)
