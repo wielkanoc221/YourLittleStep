@@ -49,6 +49,7 @@ declare global {
       hotspots(): { to: string; x: number; y: number; visible: boolean }[];
       centerPixel(): number[] | null;
       debugMotion(): { t: number } | null;
+      motionLog(): number[];
       state: ViewerState;
     };
   }
@@ -75,6 +76,7 @@ window.ylsViewer = {
   hotspots: () => viewer?.hotspotScreen() ?? [],
   centerPixel: () => viewer?.centerPixel() ?? null,
   debugMotion: () => viewer?.motion ?? null,
+  motionLog: () => viewer?.motionLog ?? [],
   state: viewer?.state ?? fallback,
 };
 

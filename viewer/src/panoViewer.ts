@@ -178,6 +178,7 @@ export class PanoViewer {
   private baseFov = 90;
   private busy = false;
   motion: { t: number } | null = null; // postęp ruchu (testy)
+  motionLog: number[] = []; // postęp ruchu z każdej klatki ostatniego przejścia (testy, niezależne od czasu odpytywania)
   mode: Mode = "pano";
   onMode?: (m: Mode) => void;
   private dh: Dollhouse | null = null;
@@ -502,6 +503,7 @@ export class PanoViewer {
       // orientacja w świecie bez zmian — sam ruch; czas zależny od odległości
       const T = clamp(600 + dist * 300, 700, 1600);
       this.fadeHotspots(0, 180);
+      this.motionLog = [];
       await new Promise<void>((done) => {
         const t0 = performance.now();
         this.tasks.push((now) => {
@@ -509,6 +511,7 @@ export class PanoViewer {
           const m = easeInOut(t);
           this.eye.lerpVectors(p0, p1, m);
           this.motion = { t: m };
+          this.motionLog.push(m);
           nb.mesh.material.opacity = smooth(0.38, 0.68, t);
           if (t >= 1) {
             done();
