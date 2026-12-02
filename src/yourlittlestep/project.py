@@ -58,6 +58,7 @@ class Project:
     layout: dict | None = None
     # Meble 3D: {"rooms": {rid: {mesh, area_m2, tex_cams}}, "depth": {scene: plik}, "depth_size"}
     furniture: dict | None = None
+    app_version: str | None = None  # wersja aplikacji, która ostatnio zapisała projekt
     schema_version: int = SCHEMA_VERSION
     path: Path | None = field(default=None, repr=False, compare=False)
 
@@ -169,6 +170,9 @@ class Project:
             for s in self.scenes:  # przelicz ścieżki względne do nowej lokalizacji
                 s.file = self._rel(old_abs[s.id])
         assert self.path, "brak ścieżki projektu"
+        from yourlittlestep.build_info import full_version
+
+        self.app_version = full_version()
         tmp = self.path.with_suffix(self.path.suffix + ".tmp")
         tmp.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(self.path)  # zapis atomowy
@@ -186,6 +190,7 @@ class Project:
             tour=d.get("tour"),
             layout=d.get("layout"),
             furniture=d.get("furniture"),
+            app_version=d.get("app_version"),
             schema_version=d["schema_version"],
         )
         p.path = Path(path).resolve()

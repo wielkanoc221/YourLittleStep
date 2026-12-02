@@ -1,0 +1,49 @@
+# Historia zmian
+
+Format: `MAJOR.MINOR.PATCH`. Nowy krok planu → MINOR, poprawka → PATCH. Każdy build `.exe` ma dodatkowo
+numer buildu z CI i skrót commita (np. `0.8.0 (build 142, a1b2c3d)`), widoczne w *Pomoc → O programie*.
+Wersje do 0.7.1 nadane wstecz (tagi w git wskazują odpowiednie commity).
+
+## 0.8.0 — 2026-12-02
+- Wersjonowanie aplikacji: jedno źródło numeru (`src/yourlittlestep/__init__.py`), numer buildu i commit z CI,
+  wersja w tytule okna, w *Pomoc → O programie*, we właściwościach pliku `.exe`, w nazwie artefaktu CI,
+  w viewerze (`ylsViewer.version`) i w pliku projektu (`app_version`).
+- Ten plik.
+
+## 0.7.1 — 2026-11-30
+- Poprawka: meble 3D nie docierały do viewera w aplikacji (brak zgody na `fetch()` dla schematu `yls://`).
+- Test regresji wczytywania mebli w prawdziwym QWebEngine.
+
+## 0.7.0 — 2026-11-30
+- Meble 3D w dollhouse (tryb uniwersalny): głębia Depth Anything V2 Small skalibrowana do rzutu, fuzja zajętości
+  z wycinaniem, mapa wysokości → siatka; teksturowanie z testem zasłonięcia.
+- Spacer: klik w dowolne miejsce → najbliższy widoczny punkt, wskaźnik pod kursorem.
+
+## 0.6.0 — 2026-11-30
+- Automatyczny dollhouse: geometria z rzutu, tekstury z panoram w shaderze, odsłanianie ścian, lot kamery
+  panorama ↔ dollhouse, przełącznik Spacer/Dollhouse.
+
+## 0.5.1 — 2026-11-30
+- Spacer: przejście bez obrotu, hotspoty do wszystkich widocznych punktów, startowe pole widzenia 90°.
+
+## 0.5.0 — 2026-11-30
+- Automatyczny rzut pomieszczeń (HorizonNet → ONNX): pokoje, ściany pod kątem prostym, drzwi, sufity,
+  kontrola skali z obrysów; panoramy rzutowane na prawdziwe ściany.
+
+## 0.4.1 — 2026-11-30
+- Viewer jako świat 3D: przejścia z ruchem kamery zamiast przenikania.
+
+## 0.4.0 — 2026-11-29
+- Automatyczny spacer: graf przejść, scalanie duplikatów, hotspoty na podłodze, wczytywanie wstępne sąsiadów.
+
+## 0.3.1 — 2026-11-29
+- SfM: relokalizacja słabo połączonych zdjęć (np. łazienka), odrzucanie odstających pozycji.
+
+## 0.3.0 — 2026-11-29
+- Przetwarzanie SfM w aplikacji (F5): pozycje zdjęć w tle z postępem i anulowaniem, panel Rzut.
+
+## 0.2.0 — 2026-11-29
+- Projekty `.ylsproj`, import folderu, lista scen z miniaturami, profil sprzętu, niedestrukcyjny stos operacji.
+
+## 0.1.0 — 2026-11-29
+- Pierwsza wersja: okno aplikacji z viewerem panoram 360 (Three.js w QWebEngine), build `.exe` w CI.

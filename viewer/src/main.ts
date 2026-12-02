@@ -29,9 +29,11 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "d" || e.key === "D") void viewer?.setMode(viewer.mode === "pano" ? "dollhouse" : "pano");
 });
 
+declare const __APP_VERSION__: string;
 declare global {
   interface Window {
     ylsViewer: {
+      version: string;
       load(url: string): Promise<void>;
       setTour(t: Tour): void;
       setSceneUrl(id: string, url: string): void;
@@ -52,6 +54,7 @@ declare global {
   }
 }
 window.ylsViewer = {
+  version: __APP_VERSION__,
   load: async (url) => { await viewer?.load(url); },
   setTour: (t) => viewer?.setTour(t),
   setSceneUrl: (id, url) => viewer?.setSceneUrl(id, url),

@@ -1,6 +1,6 @@
 # Pano360 Studio — snapshot planu
 
-Status: **v2, 2026-11-29** (zmiana priorytetów: automatyka). Po każdej iteracji aktualizować sekcje „Decyzje” i „Status kroków”.
+Status: **v3, 2026-12-02** (wersjonowanie aplikacji; gęste 3D odłożone do czasu GPU NVIDIA). Po każdej iteracji aktualizować sekcje „Decyzje” i „Status kroków”.
 
 ## 1. Cel
 Aplikacja na Windows, która z panoram 360 JPEG robi:
@@ -211,7 +211,7 @@ Każdy krok ma kryterium akceptacji (DoD).
 - [ ] **Auto-skala z drzwi** (krok 6b): wykrywanie drzwi na panoramach → wysokość kamery bez wpisywania; dziś: wysokość z profilu + kontrola skali z obrysów
 - [ ] Dollhouse premium — **dwa tryby mebli 3D, wybór automatyczny wg sprzętu** (decyzja 2026-11-30):
   - uniwersalny (każdy komputer, np. Intel HD 530): mapa wysokości z głębi monokularnej (Depth Anything V2 Small) — czyste, uproszczone bryły (wersja na main)
-  - gęsty (karta NVIDIA/CUDA): wielowidokowa rekonstrukcja (COLMAP patch-match stereo + fuzja + siatka) → szczegółowe meble; wymaga maszyny testowej z NVIDIA (kontener i CI nie mają GPU)
+  - gęsty (karta NVIDIA/CUDA) — **odłożony do czasu dostępu do maszyny z NVIDIA** (decyzja 2026-12-02): wielowidokowa rekonstrukcja (COLMAP patch-match stereo + fuzja + siatka) → szczegółowe meble; wymaga maszyny testowej z NVIDIA (kontener i CI nie mają GPU)
   - eksperyment „objętość 3D z głębi monokularnej” (gałąź `eksperyment/meble-v2`) odrzucony: głębia z pojedynczych zdjęć za mało spójna między ujęciami → poszarpane bryły
   - viewer musi działać płynnie na zintegrowanej grafice (HD 530 = sprzęt referencyjny)
 - [ ] Wypiekanie tekstur dollhouse do atlasu (wydajność web)

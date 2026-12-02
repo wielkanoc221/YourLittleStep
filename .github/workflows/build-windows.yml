@@ -64,8 +64,15 @@ jobs:
             exe_out.json
           if-no-files-found: ignore
 
+      - name: Wersja i build
+        id: ver
+        shell: pwsh
+        run: |
+          $v = uv run python tools/write_build_info.py ${{ github.run_number }} ${{ github.sha }}
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Wersja $v, build ${{ github.run_number }}"
       - name: PyInstaller
-        run: uv run pyinstaller --noconfirm --windowed --name YourLittleStep --paths src --collect-all pycolmap --add-data "src/yourlittlestep/viewer_dist:yourlittlestep/viewer_dist" --add-data "src/yourlittlestep/models:yourlittlestep/models" --collect-all onnxruntime src/yourlittlestep/__main__.py
+        run: uv run pyinstaller --noconfirm --windowed --version-file version_info.txt --add-data "src/yourlittlestep/build_info.json:yourlittlestep" --name YourLittleStep --paths src --collect-all pycolmap --add-data "src/yourlittlestep/viewer_dist:yourlittlestep/viewer_dist" --add-data "src/yourlittlestep/models:yourlittlestep/models" --collect-all onnxruntime src/yourlittlestep/__main__.py
       - name: Smoke test .exe
         shell: pwsh
         run: |
@@ -81,5 +88,5 @@ jobs:
           uv run python tests/regression/check_sfm.py exe_out.json --subset
       - uses: actions/upload-artifact@v4
         with:
-          name: YourLittleStep-win64
+          name: YourLittleStep-${{ steps.ver.outputs.version }}-b${{ github.run_number }}-win64
           path: dist/YourLittleStep/

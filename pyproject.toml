@@ -1,6 +1,6 @@
 [project]
 name = "yourlittlestep"
-version = "0.0.1"
+dynamic = ["version"]
 description = "Dollhouse, pomiary i wirtualny spacer z panoram 360"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -30,6 +30,9 @@ spike = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/yourlittlestep/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/yourlittlestep"]

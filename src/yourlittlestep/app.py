@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from yourlittlestep import __version__, panorama
+from yourlittlestep.build_info import full_version, info
 from yourlittlestep.jobs import JobQueue
 from yourlittlestep.project import IMAGE_SUFFIXES, PROJECT_SUFFIX, Project
 from yourlittlestep.scheme import register_scheme
@@ -149,11 +150,22 @@ class MainWindow(QMainWindow):
         self.act_process = self._act(r, "&Przetwórz (pozycje zdjęć)", self.start_processing, "F5")
         self.act_cancel = self._act(r, "&Anuluj", self.cancel_processing, "Esc")
         self.act_cancel.setEnabled(False)
+        h_menu = self.menuBar().addMenu("Pomo&c")
+        self._act(h_menu, "&O programie", self.show_about)
+
+    def show_about(self):
+        i = info()
+        QMessageBox.about(self, "O programie",
+            f"<h3>YourLittleStep {i['version']}</h3>"
+            f"<p>Build: {i['build']}<br>Commit: {i['commit'] or '—'}<br>Data buildu: {i['date'] or '—'}</p>"
+            "<p>Spacery 360, automatyczny rzut, dollhouse i meble 3D z panoram.</p>"
+            "<p><small>Modele: HorizonNet (kod MIT, wagi ZInD — użycie niekomercyjne), "
+            "Depth Anything V2 Small (Apache-2.0). COLMAP (BSD), Qt/PySide6 (LGPL), Three.js (MIT).</small></p>")
 
     # --- stan ---
     def _update_title(self):
         name = self.project.path.name if self.project.path else "bez nazwy"
-        self.setWindowTitle(f"{'*' if self.dirty else ''}{name} — YourLittleStep {__version__}")
+        self.setWindowTitle(f"{'*' if self.dirty else ''}{name} — YourLittleStep {full_version()}")
 
     def set_dirty(self, v=True):
         self.dirty = v
@@ -392,6 +404,8 @@ class MainWindow(QMainWindow):
             w.setVisible(False)
         self.act_process.setEnabled(True)
         self.act_cancel.setEnabled(False)
+        h_menu = self.menuBar().addMenu("Pomo&c")
+        self._act(h_menu, "&O programie", self.show_about)
         self.statusBar().showMessage(msg, 10000)
 
     def _sfm_done(self, result: dict):
