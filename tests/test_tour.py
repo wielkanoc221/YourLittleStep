@@ -74,9 +74,11 @@ def test_viewer_hotspot_transition_keeps_world_direction(qapp, tmp_path):
     js(view, "window.ylsViewer.setView(0, 0, 75)")
     js(view, "(window.ylsViewer.goToLink('B'), 1)")
     assert pump_until(lambda: events == ["A", "B"], 10)
-    # w trakcie ruchu kamera była między A i B (prawdziwy ruch, nie tylko przenikanie) — zapis z każdej klatki
+    # w trakcie ruchu kamera była między A i B (prawdziwy ruch, nie tylko przenikanie) — zapis z każdej klatki;
+    # liczba klatek zależy od maszyny (programowy WebGL w CI: ~4 kl./s), więc sprawdzamy istotę, nie gęstość
     log = js(view, "window.ylsViewer.motionLog()")
-    assert any(0.2 < t < 0.8 for t in log) and max(log) > 0.99, log
+    assert any(0.0 < t < 1.0 for t in log), log
+    assert all(a <= b for a, b in zip(log, log[1:])) and log[-1] > 0.99, log
     v = js(view, "window.ylsViewer.getView()")
     assert v["scene"] == "B"
     # orientacja w świecie bez zmian: patrzyliśmy na azymut 0° (head_A=0, yaw=0) → w ramce B: 0° − 90°

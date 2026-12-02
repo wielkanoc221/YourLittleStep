@@ -4,6 +4,9 @@ Format: `MAJOR.MINOR.PATCH`. Nowy krok planu → MINOR, poprawka → PATCH. Każ
 numer buildu z CI i skrót commita (np. `0.8.0 (build 142, a1b2c3d)`), widoczne w *Pomoc → O programie*.
 Wersje do 0.7.1 nadane wstecz (tagi w git wskazują odpowiednie commity).
 
+## 0.9.2 — 2026-12-02
+- Testy: warunek ruchu przy przejściu niezależny od liczby klatek (programowy WebGL w CI rysuje ~4 kl./s).
+
 ## 0.9.1 — 2026-12-02
 - Testy: sprawdzanie fazy ruchu przy przejściu niezależne od szybkości maszyny (zapis z każdej klatki),
   zamiast odpytywania w trakcie animacji — test był niestabilny na runnerze Windows.
