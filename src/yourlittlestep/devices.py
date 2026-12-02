@@ -23,16 +23,28 @@ def detect_nvidia() -> dict:
         exe = cand if os.path.exists(cand) else None
     if not exe:
         return {"available": False, "reason": "Nie wykryto karty NVIDIA (brak sterownika / nvidia-smi)."}
+    kw = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # bez okna konsoli
+
+    def q(fields):
+        return subprocess.run([exe, f"--query-gpu={fields}", "--format=csv,noheader,nounits"],
+                              capture_output=True, text=True, timeout=5, **kw).stdout.strip()
+
     try:
-        kw = {"creationflags": 0x08000000} if sys.platform == "win32" else {}  # bez okna konsoli
-        out = subprocess.run([exe, "--query-gpu=name,driver_version,memory.total", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=5, **kw).stdout.strip()
+        out = q("name,driver_version,memory.total")
     except (OSError, subprocess.SubprocessError) as e:
         return {"available": False, "reason": f"nvidia-smi nie odpowiada: {e}"}
     if not out:
         return {"available": False, "reason": "Sterownik NVIDIA nie zgłasza żadnej karty."}
     name, driver, mem = [x.strip() for x in out.splitlines()[0].split(",")[:3]]
-    return {"available": True, "name": name, "driver": driver, "memory_mb": int(float(mem)), "reason": ""}
+    try:
+        cap = float(q("compute_cap").splitlines()[0])  # starsze sterowniki: brak pola → None
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        cap = None
+    try:
+        mem_mb = int(float(mem))
+    except ValueError:
+        mem_mb = 0
+    return {"available": True, "name": name, "driver": driver, "memory_mb": mem_mb, "compute_cap": cap, "reason": ""}
 
 
 def gpu_runtime_available() -> bool:

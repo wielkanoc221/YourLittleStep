@@ -49,3 +49,26 @@ def test_dense_info_shown(qapp):
     d = DeviceDialog(nv, gpu_runtime=False, dense=(True, ""))
     assert d.gpu.isEnabled()  # sama CUDA wystarczy
     assert any("Gęste 3D" in w.text() for w in d.findChildren(QLabel))
+
+
+def test_dense_rejects_old_gpu(monkeypatch, tmp_path):
+    from yourlittlestep import dense
+
+    exe = tmp_path / "colmap.exe"
+    exe.write_bytes(b"")
+    monkeypatch.setenv("YLS_COLMAP_CUDA", str(exe))
+    monkeypatch.setattr(devices, "detect_nvidia", lambda: {"available": True, "name": "GT 430", "compute_cap": 2.1, "memory_mb": 1024})
+    ok, why = dense.available()
+    assert not ok and "za stara" in why
+    monkeypatch.setattr(devices, "detect_nvidia", lambda: {"available": True, "name": "Quadro M1200", "compute_cap": 5.0, "memory_mb": 4096})
+    assert dense.available() == (True, "")
+
+
+def test_colmap_error_messages():
+    from yourlittlestep import dense
+
+    line = "E20261202 21:58:35.590923  1904 patch_match_cuda.cu:1200] CUDA error: no kernel image is available for execution on the device"
+    assert dense._strip_glog(line).startswith("CUDA error")
+    assert "architektura" in dense.explain(dense._strip_glog(line), 1)
+    assert "pamięci" in dense.explain("CUDA error: out of memory", 1)
+    assert dense._ERR.search(line) and not dense._ERR.search("I20261202 21:58:35.59 1904 patch_match_options.cc:65] filter: 1")

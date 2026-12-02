@@ -1,7 +1,10 @@
-"""Pobiera oficjalny COLMAP 4.2.1 dla Windows z CUDA (BSD) → src/yourlittlestep/colmap_cuda/bin.
+"""Pobiera oficjalny COLMAP 4.0.4 dla Windows z CUDA 12.9 (BSD) → src/yourlittlestep/colmap_cuda/bin.
 
-Tylko colmap.exe + potrzebne DLL (bez testów, .pdb i 350 MB providera CUDA dla ONNX). CUDA jest linkowana
-statycznie — u użytkownika wymagany jest jedynie sterownik NVIDIA. Uruchamiane w CI (cache) i lokalnie.
+Wersja 4.0.4, nie nowsza: od 4.1 build Windows używa CUDA 13, która nie obsługuje kart Maxwell/Pascal/Volta
+(np. Quadro M1200, GTX 9xx/10xx). 4.0.4 ma kernele sm_50–sm_120 (sprawdzone w nagłówkach fatbin).
+
+Tylko colmap.exe + potrzebne DLL (bez testów, .pdb i 350 MB providera CUDA dla ONNX). cudart64_12.dll jest
+w paczce — u użytkownika wymagany jest jedynie sterownik NVIDIA. Uruchamiane w CI (cache) i lokalnie.
 """
 import hashlib
 import shutil
@@ -10,8 +13,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-URL = "https://github.com/colmap/colmap/releases/download/4.2.1/colmap-x64-windows-cuda.zip"
-SHA256 = "e9c5cbd84c2ea986d2e970a2473fc2d2e6b34a2cdcf5d3df2765c319a63af881"
+URL = "https://github.com/colmap/colmap/releases/download/4.0.4/colmap-x64-windows-cuda.zip"
+SHA256 = "f4496c3dd9ffccfb4bfda225401b738b545068302ab6487f5539b5b28861b143"
 SKIP = ("onnxruntime_providers_cuda.dll", "onnxruntime_providers_tensorrt.dll", "gtest", "gmock", "Qt6Test.dll")
 OUT = Path(__file__).resolve().parents[1] / "src" / "yourlittlestep" / "colmap_cuda"
 
@@ -39,7 +42,7 @@ def main() -> int:
                     shutil.copyfileobj(src, dst)
     tmp.unlink()
     (OUT / "SHA256").write_text(SHA256)
-    (OUT / "ŹRÓDŁO.txt").write_text(f"COLMAP 4.2.1 (BSD-3-Clause), {URL}\n", encoding="utf-8")
+    (OUT / "ŹRÓDŁO.txt").write_text(f"COLMAP 4.0.4 (BSD-3-Clause), {URL}\n", encoding="utf-8")
     size = sum(p.stat().st_size for p in OUT.rglob("*")) / 1e6
     print(f"colmap_cuda: {len(list((OUT / 'bin').iterdir()))} plików, {size:.0f} MB")
     return 0

@@ -603,8 +603,8 @@ def _dense_step(work, poses, layout, duplicates, furniture, paths, params, progr
         F = dense.build_dense(work, poses, layout, duplicates, furniture, paths, params.nadir_cap_deg,
                               lambda f: _emit(progress, "dense", f, f"Gęste 3D (GPU) · {f * 100:.0f}%"))
     except Exception as e:  # noqa: BLE001
-        warnings.append(f"Gęste 3D (GPU) nie powiodło się — użyto trybu uniwersalnego: {str(e)[:300]}")
-        stats["dense"] = f"błąd: {str(e)[:300]}"
+        warnings.append(f"Gęste 3D (GPU) nie powiodło się — użyto trybu uniwersalnego.\nPrzyczyna: {str(e)[:700]}")
+        stats["dense"] = f"błąd: {str(e)[:700]}"
         return furniture
     stats["dense"] = "ok"
     stats["dense_points"] = F.get("dense_points", 0)

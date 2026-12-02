@@ -48,6 +48,11 @@ def available() -> tuple[bool, str]:
         return False, nv["reason"]
     if colmap_exe() is None:
         return False, "Brak modułu COLMAP CUDA w tej instalacji."
+    cap = nv.get("compute_cap")
+    if cap is not None and cap < 5.0:
+        return False, f"Karta {nv.get('name')} jest za stara dla CUDA (compute {cap}, wymagane 5.0+)."
+    if 0 < nv.get("memory_mb", 0) < 1800:
+        return False, f"Za mało pamięci karty ({nv['memory_mb']} MB, wymagane 2 GB)."
     return True, ""
 
 
@@ -276,17 +281,44 @@ def patch_match(exe: Path, ws: Path, n_views: int, report=None, log: Path | None
                             cwd=str(exe.parent), **kw)
     _kill_with_parent(proc)
     tail: list[str] = []
+    errs: list[str] = []
     seen = 0
     with open(log or os.devnull, "w", encoding="utf-8") as lf:
         for line in proc.stdout:
             lf.write(line)
             tail = (tail + [line.rstrip()])[-25:]
+            if _ERR.search(line):
+                errs.append(_strip_glog(line))
             m = re.search(r"Processing view (\d+) / (\d+)", line)
             if m and report:
                 seen += 1  # dwa przebiegi (fotometryczny + geometryczny)
                 report(min(seen / (2 * max(int(m.group(2)), 1)), 1.0))
-    if proc.wait() != 0:
-        raise RuntimeError("COLMAP CUDA: " + " | ".join(t for t in tail if t)[-600:])
+    code = proc.wait()
+    if code != 0:
+        msg = " | ".join(dict.fromkeys(errs))[:400] or _strip_glog(next((t for t in reversed(tail) if t), ""))
+        raise RuntimeError(f"{explain(msg, code)} [kod {code}; pełny log: {log}]")
+
+
+_ERR = re.compile(r"^[EF]\d{8}|error|Error|ERROR|Check failed|CUDA|cuda|exception|Exception")
+
+
+def _strip_glog(line: str) -> str:
+    """„E20261202 21:58:35.59 1904 plik.cc:65] treść” → „treść”."""
+    return re.sub(r"^[IWEF]\d{8} [\d:.]+\s+\d+ [^\]]+\]\s*", "", line.strip())
+
+
+def explain(msg: str, code: int) -> str:
+    """Komunikat dla użytkownika z typowych błędów CUDA."""
+    m = msg.lower()
+    if "no kernel image" in m or "invalid device function" in m or "unsupported gpu architecture" in m:
+        return "Karta nieobsługiwana przez tę wersję CUDA (zbyt stara architektura)"
+    if "out of memory" in m:
+        return "Za mało pamięci karty graficznej"
+    if "insufficient for cuda runtime" in m or "driver version" in m:
+        return "Sterownik NVIDIA za stary — zaktualizuj sterownik"
+    if code in (-1073741515, 3221225781):  # 0xC0000135: brak DLL
+        return "Brak biblioteki DLL modułu COLMAP"
+    return msg or "COLMAP CUDA zakończył się błędem"
 
 
 # ---------- fuzja i siatki ----------

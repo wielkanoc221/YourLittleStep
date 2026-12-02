@@ -4,6 +4,13 @@ Format: `MAJOR.MINOR.PATCH`. Nowy krok planu → MINOR, poprawka → PATCH. Każ
 numer buildu z CI i skrót commita (np. `0.8.0 (build 142, a1b2c3d)`), widoczne w *Pomoc → O programie*.
 Wersje do 0.7.1 nadane wstecz (tagi w git wskazują odpowiednie commity).
 
+## 0.12.1 — 2026-12-02
+- Gęste 3D: COLMAP 4.0.4 (CUDA 12.9) zamiast 4.2.1 (CUDA 13). CUDA 13 nie obsługuje starszych kart
+  (Maxwell/Pascal/Volta, np. Quadro M1200, GTX 9xx/10xx) — 4.0.4 ma kernele od compute 5.0 do 12.0.
+- Okno wyboru wyszarza gęste 3D dla kart compute < 5.0 lub z pamięcią < 2 GB (z powodem).
+- Czytelny komunikat błędu gęstego 3D: właściwa przyczyna (np. architektura, pamięć, sterownik) i ścieżka do logu,
+  zamiast końcówki wypisu parametrów.
+
 ## 0.12.0 — 2026-12-02
 - **Gęste 3D na karcie NVIDIA** (opcja *Karta graficzna NVIDIA* przy *Przetwórz*): meble i przedmioty
   odtwarzane przestrzennie z wielu zdjęć (COLMAP CUDA, dołączony do programu), zamiast uproszczonych brył.
