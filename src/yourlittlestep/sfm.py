@@ -20,6 +20,7 @@ from typing import Callable
 
 import numpy as np
 
+from yourlittlestep import devices
 from yourlittlestep.geometry import CAM_FROM_PANO
 
 PIPELINE_VERSION = 1  # zmiana → unieważnia cache rekonstrukcji
@@ -32,6 +33,7 @@ class SfmParams:
     peak_threshold: float = 0.004
     nadir_cap_deg: float = 12.0
     camera_height_m: float = 1.60  # skala (nie wchodzi do sygnatury cache)
+    device: str = "cpu"  # "cpu" | "gpu" — tylko szybkość, nie wynik (nie wchodzi do sygnatury)
 
     def signature_part(self) -> str:
         return f"v{PIPELINE_VERSION}|{self.max_size}|{self.max_features}|{self.peak_threshold}|{self.nadir_cap_deg}"
@@ -76,7 +78,7 @@ def floor_outlines(work: Path, poses: dict, report=None) -> tuple[dict, dict] | 
     import onnxruntime as ort
     from PIL import Image
 
-    sess = ort.InferenceSession(str(MODEL_PATH), providers=["CPUExecutionProvider"])
+    sess = devices.session(MODEL_PATH, "horizonnet")
     W = 1024
     u = (np.arange(W) + 0.5) / W
     yaw = (u - 0.5) * 2 * np.pi
@@ -583,6 +585,25 @@ def _emit(progress: Progress | None, stage: str, frac: float, msg: str = ""):
 
 def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, progress: Progress | None = None) -> dict:
     t0 = time.time()
+    devices.CURRENT["device"] = params.device
+    devices.USED.clear()
+    timings: dict[str, float] = {}
+    _last = [time.time(), None]
+
+    def _tick(stage: str | None):  # czasy etapów (porównanie CPU / GPU)
+        now = time.time()
+        if _last[1]:
+            timings[_last[1]] = round(timings.get(_last[1], 0) + now - _last[0], 1)
+        _last[0], _last[1] = now, stage
+
+    _orig = progress
+
+    def progress(st, f, m):  # noqa: F811
+        if st != _last[1]:
+            _tick(st)
+        if _orig:
+            _orig(st, f, m)
+
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     sig = signature(scenes, params)
@@ -707,6 +728,10 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
               "tour": _rekey_tour(tour, sid_of), "layout": _rekey_layout(layout, sid_of) if layout else None,
               "furniture": _rekey_furniture(furniture, sid_of) if furniture else None, "pairs": [[g(a), g(b), n] for (a, b), n in pairs.items()],
               "missing": [g(k) for k in missing], "stats": stats, "warnings": warnings, "points_file": str(work / "points.npz")}
+    _tick(None)
+    result["stats"]["device"] = devices.describe(params.device)
+    result["stats"]["providers"] = dict(devices.USED)
+    result["stats"]["stage_s"] = timings
     (work / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     _emit(progress, "layout", 1.0, "Gotowe")
     return result
@@ -744,11 +769,12 @@ def cli(argv=None) -> int:
     ap.add_argument("--height", type=float, default=1.60)
     ap.add_argument("--work", type=Path)
     ap.add_argument("--spawn", action="store_true", help="licz w procesie potomnym (jak GUI)")
+    ap.add_argument("--device", choices=["cpu", "gpu"], default="cpu")
     a = ap.parse_args(argv)
     files = sorted(f for f in a.folder.iterdir() if f.suffix.lower() in (".jpg", ".jpeg"))
     scenes = [(f.stem, str(f)) for f in files]
     work = a.work or a.out.with_suffix(".work")
-    params = SfmParams(camera_height_m=a.height)
+    params = SfmParams(camera_height_m=a.height, device=a.device)
     if a.spawn:
         import multiprocessing as mp
         from dataclasses import asdict

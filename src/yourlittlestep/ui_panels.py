@@ -431,3 +431,43 @@ class EquipmentDialog(QDialog):
 
     def result_profile(self) -> EquipmentProfile:
         return EquipmentProfile(self.name.text().strip() or "Profil", self.height.value(), self.nadir.value())
+
+
+class DeviceDialog(QDialog):
+    """Wybór urządzenia przed przetwarzaniem: karta NVIDIA (wyszarzona, gdy brak) albo procesor."""
+
+    def __init__(self, nvidia: dict, gpu_runtime: bool, last: str = "gpu", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Przetwarzanie — urządzenie")
+        from PySide6.QtWidgets import QButtonGroup, QLabel, QRadioButton, QVBoxLayout
+
+        v = QVBoxLayout(self)
+        ok_gpu = bool(nvidia.get("available")) and gpu_runtime
+        gname = nvidia.get("name", "")
+        self.gpu = QRadioButton(f"Karta graficzna NVIDIA — {gname}" if gname else "Karta graficzna NVIDIA")
+        self.cpu = QRadioButton("Procesor")
+        self.gpu.setEnabled(ok_gpu)
+        if not ok_gpu:
+            self.gpu.setToolTip(nvidia.get("reason") or "Brak obsługi GPU w tej instalacji.")
+        grp = QButtonGroup(self)
+        grp.addButton(self.gpu)
+        grp.addButton(self.cpu)
+        (self.gpu if ok_gpu and last == "gpu" else self.cpu).setChecked(True)
+        v.addWidget(self.gpu)
+        if not ok_gpu:
+            why = QLabel(nvidia.get("reason") or "Brak obsługi GPU (DirectML) w tej instalacji.")
+            why.setStyleSheet("color: gray; margin-left: 22px;")
+            v.addWidget(why)
+        v.addWidget(self.cpu)
+        note = QLabel("GPU przyspiesza sieci neuronowe (obrys pokoi, głębia mebli, retusz). Wynik jest ten sam.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: gray;")
+        v.addWidget(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Przetwórz")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def device(self) -> str:
+        return "gpu" if self.gpu.isChecked() and self.gpu.isEnabled() else "cpu"

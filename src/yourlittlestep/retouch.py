@@ -11,6 +11,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+from yourlittlestep import devices
 from PIL import Image
 
 MODELS = Path(__file__).parent / "models"
@@ -25,7 +27,7 @@ def _lama():
     if "lama" not in _sessions:
         import onnxruntime as ort
 
-        _sessions["lama"] = ort.InferenceSession(str(LAMA), providers=["CPUExecutionProvider"])
+        _sessions["lama"] = devices.session(LAMA, "lama")
     return _sessions["lama"]
 
 

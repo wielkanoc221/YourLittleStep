@@ -11,6 +11,8 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+from yourlittlestep import devices
 import shapely
 from scipy import ndimage
 from shapely.geometry import Polygon
@@ -265,7 +267,7 @@ def build_furniture(work: Path, poses: dict, layout: dict, duplicates: dict, rep
     import onnxruntime as ort
     from PIL import Image
 
-    sess = ort.InferenceSession(str(MODEL_PATH), providers=["CPUExecutionProvider"])
+    sess = devices.session(MODEL_PATH, "depth_anything")
     out_dir = work / "furniture"
     out_dir.mkdir(exist_ok=True)
     walls = np.array([w[:4] for w in layout["walls"]], float)

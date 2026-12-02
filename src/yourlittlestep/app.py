@@ -4,7 +4,7 @@ import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -53,6 +53,9 @@ class MainWindow(QMainWindow):
         self._EquipmentDialog = EquipmentDialog
         self.resize(1400, 850)
         self.jobs = JobQueue(self)
+        from yourlittlestep import devices
+
+        devices.CURRENT["device"] = QSettings("YourLittleStep", "YourLittleStep").value("device", "cpu")
         self.bg_jobs = JobQueue(self, max_threads=1)  # praca „na zapas” (retusz) — nie blokuje bieżącej sceny
         self.jobs.error.connect(lambda e: self.statusBar().showMessage("Błąd zadania: " + e.splitlines()[-1], 8000))
         self.project = Project()
@@ -481,14 +484,32 @@ class MainWindow(QMainWindow):
         if len(scenes) < 2:
             QMessageBox.information(self, "Przetwarzanie", "Potrzebne są co najmniej 2 zdjęcia.")
             return
+        device = self.ask_device()
+        if device is None:
+            return
         eq = self.project.equipment
-        params = SfmParams(nadir_cap_deg=eq.nadir_cap_deg, camera_height_m=eq.camera_height_m)
+        params = SfmParams(nadir_cap_deg=eq.nadir_cap_deg, camera_height_m=eq.camera_height_m, device=device)
         self._sfm_started = time.time()
         self.runner.start(scenes, sfm_work_dir(signature(scenes, params)), params)
         self.act_process.setEnabled(False)
         self.act_cancel.setEnabled(True)
         for w in (self.sfm_lbl, self.sfm_bar, self.sfm_cancel):
             w.setVisible(True)
+
+    def ask_device(self) -> str | None:
+        """Okno wyboru GPU / CPU; zapamiętuje wybór (także dla retuszu w aplikacji)."""
+        from yourlittlestep import devices
+        from yourlittlestep.ui_panels import DeviceDialog
+
+        st = QSettings("YourLittleStep", "YourLittleStep")
+        dlg = DeviceDialog(devices.detect_nvidia(), devices.gpu_runtime_available(), st.value("device", "gpu"), self)
+        self._device_dialog = dlg  # dla testów
+        if dlg.exec() != DeviceDialog.Accepted:
+            return None
+        dev = dlg.device()
+        st.setValue("device", dev)
+        devices.CURRENT["device"] = dev
+        return dev
 
     def cancel_processing(self):
         if self.runner.running:
@@ -520,7 +541,8 @@ class MainWindow(QMainWindow):
         st = result["stats"]
         rooms = f" · rzut: {st['rooms']} pomieszczeń, {st['area_m2']:.1f} m²".replace(".", ",") if st.get("rooms") else ""
         self._sfm_end(f"Pozycje: {st['registered']}/{st['total']} zdjęć w {st['duration_s']:.0f} s · "
-                      f"spacer: {st.get('tour_links', 0)} przejść, {st.get('tour_duplicates', 0)} duplikatów pominiętych{rooms}")
+                      f"spacer: {st.get('tour_links', 0)} przejść, {st.get('tour_duplicates', 0)} duplikatów pominiętych{rooms}"
+                      f" · {st.get('device', 'CPU')}")
         if result["warnings"]:
             names = [self.project.scene(i).name for i in result["missing"]]
             extra = ("\n\nBez pozycji: " + ", ".join(names)) if names else ""

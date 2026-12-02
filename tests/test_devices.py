@@ -1,0 +1,42 @@
+"""Wybór urządzenia: wykrywanie NVIDIA, wyszarzenie opcji GPU, powrót do CPU w sesjach ONNX."""
+from yourlittlestep import devices
+from yourlittlestep.ui_panels import DeviceDialog
+
+
+def test_gpu_option_disabled_without_nvidia(qapp):
+    d = DeviceDialog({"available": False, "reason": "Nie wykryto karty NVIDIA."}, gpu_runtime=False, last="gpu")
+    assert not d.gpu.isEnabled() and d.cpu.isChecked()
+    assert d.device() == "cpu"
+
+
+def test_gpu_option_enabled_and_remembered(qapp):
+    nv = {"available": True, "name": "NVIDIA GeForce RTX 4070", "driver": "560", "memory_mb": 12282}
+    d = DeviceDialog(nv, gpu_runtime=True, last="gpu")
+    assert d.gpu.isEnabled() and d.gpu.isChecked() and "RTX 4070" in d.gpu.text()
+    assert d.device() == "gpu"
+    d2 = DeviceDialog(nv, gpu_runtime=True, last="cpu")
+    assert d2.cpu.isChecked() and d2.device() == "cpu"
+
+
+def test_gpu_needs_runtime(qapp):
+    d = DeviceDialog({"available": True, "name": "RTX"}, gpu_runtime=False)
+    assert not d.gpu.isEnabled()
+
+
+def test_session_falls_back_to_cpu(tmp_path):
+    import numpy as np
+    from yourlittlestep.retouch import LAMA
+
+    if not LAMA.exists():  # dowolny model z repo/cache
+        import pytest
+        pytest.skip("brak modeli")
+    devices.USED.clear()
+    s = devices.session(LAMA, "lama", device="gpu")  # w CI/Linux brak DirectML → CPU
+    assert s.get_providers()[-1] == "CPUExecutionProvider"
+    assert "lama" in devices.USED
+    assert np is not None
+
+
+def test_detect_nvidia_shape():
+    r = devices.detect_nvidia()
+    assert "available" in r and (r["available"] or r["reason"])

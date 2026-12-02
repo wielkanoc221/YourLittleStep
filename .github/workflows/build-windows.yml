@@ -83,8 +83,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force testdata/subset | Out-Null
           Get-ChildItem testdata/raw/*.jpg | Where-Object { $_.Name -match '_04[1-7]\.jpg$' } | Copy-Item -Destination testdata/subset
-          $p = Start-Process dist/YourLittleStep/YourLittleStep.exe -ArgumentList "--sfm-cli testdata/subset exe_out.json --height 1.29 --spawn --work exe_work" -PassThru -Wait
+          $p = Start-Process dist/YourLittleStep/YourLittleStep.exe -ArgumentList "--sfm-cli testdata/subset exe_out.json --height 1.29 --spawn --device gpu --work exe_work" -PassThru -Wait
           Write-Host "exit: $($p.ExitCode)"
+          uv run python -c "import json; s=json.load(open('exe_out.json', encoding='utf-8'))['stats']; print('device:', s.get('device'), s.get('providers'), s.get('stage_s'))"
           uv run python tests/regression/check_sfm.py exe_out.json --subset
       - uses: actions/upload-artifact@v4
         with:

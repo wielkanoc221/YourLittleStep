@@ -4,6 +4,14 @@ Format: `MAJOR.MINOR.PATCH`. Nowy krok planu → MINOR, poprawka → PATCH. Każ
 numer buildu z CI i skrót commita (np. `0.8.0 (build 142, a1b2c3d)`), widoczne w *Pomoc → O programie*.
 Wersje do 0.7.1 nadane wstecz (tagi w git wskazują odpowiednie commity).
 
+## 0.11.0 — 2026-12-02
+- Wybór urządzenia przy *Przetwórz* (F5): **Karta graficzna NVIDIA** (z nazwą karty) albo **Procesor**;
+  opcja GPU wyszarzona, gdy nie wykryto karty NVIDIA. Wybór zapamiętywany.
+- GPU (DirectML, `onnxruntime-directml` na Windows) dla sieci: obrys pokoi (HorizonNet), głębia mebli
+  (Depth Anything), retusz nadiru (LaMa). Błąd karty → automatycznie CPU. Wynik ten sam, zmienia się tylko czas.
+- Pasek stanu po przetworzeniu pokazuje urządzenie; `result.json` zawiera czasy etapów i użytych dostawców.
+- COLMAP (pozycje zdjęć) nadal na CPU; gęste 3D na CUDA — następny krok.
+
 ## 0.10.0 — 2026-12-02
 - Adnotacje (krok 9 — jedyna praca ręczna):
   - nazwy pomieszczeń: pole *Pomieszczenie* w panelu sceny; widoczne na rzucie, w dollhouse i w etykietach;
