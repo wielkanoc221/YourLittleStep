@@ -47,7 +47,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         from yourlittlestep.plan_view import PlanView
         from yourlittlestep.sfm_runner import SfmRunner
-        from yourlittlestep.ui_panels import EquipmentDialog, ScenePanel, SceneList
+        from yourlittlestep.ui_panels import AnnotationsPanel, EquipmentDialog, ScenePanel, SceneList
         from yourlittlestep.viewer_widget import ViewerWidget
 
         self._EquipmentDialog = EquipmentDialog
@@ -62,6 +62,8 @@ class MainWindow(QMainWindow):
         self.viewer.scene_changed.connect(self._viewer_scene)
         self.viewer.url_needed.connect(self._need_url)
         self.viewer.dh_needed.connect(self._need_dh)
+        self.viewer.picked.connect(self._picked)
+        self.viewer.measured.connect(self._measured)
         self.setCentralWidget(self.viewer)
         self._syncing = False
         self._sent_urls: dict[str, str] = {}
@@ -79,9 +81,22 @@ class MainWindow(QMainWindow):
 
         self.panel = ScenePanel()
         self.panel.edited.connect(self._scene_edited)
+        self.panel.room_renamed.connect(self._room_renamed)
+        self.ann_panel = AnnotationsPanel()
+        self.ann_panel.add_point.connect(self._start_point)
+        self.ann_panel.add_measure.connect(self._start_measure)
+        self.ann_panel.remove.connect(self._remove_annotation)
+        self.ann_panel.activate.connect(self._goto_annotation)
+        from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+        props = QWidget()
+        pv = QVBoxLayout(props)
+        pv.setContentsMargins(0, 0, 0, 0)
+        pv.addWidget(self.panel)
+        pv.addWidget(self.ann_panel)
         d2 = QDockWidget("Właściwości", self)
         d2.setObjectName("props")
-        d2.setWidget(self.panel)
+        d2.setWidget(props)
         d2.setMinimumWidth(280)
         self.addDockWidget(Qt.RightDockWidgetArea, d2)
 
@@ -206,10 +221,11 @@ class MainWindow(QMainWindow):
     def _push_tour(self):
         self._sent_urls.clear()
         self._sent_w.clear()
+        self.ann_panel.set_items(self.project.annotations)
         self.viewer.set_tour(self.project.viewer_tour())
         self.viewer.set_furniture(self.project.furniture)
         self.plan.set_edges((self.project.tour or {}).get("edges"))
-        self.plan.set_layout(self.project.layout)
+        self.plan.set_layout(self.project.layout, {r["id"]: self.project.room_name(r["id"]) for r in (self.project.layout or {}).get("rooms", [])})
 
     def set_project(self, p: Project):
         self.project = p
@@ -344,10 +360,61 @@ class MainWindow(QMainWindow):
     def show_scene(self, scene_id: str):
         s = self.project.scene(scene_id)
         self.panel.set_scene(s)
+        rid = (s.pose or {}).get("room")
+        self.panel.set_room(rid, self.project.room_name(rid) if rid else "")
         self.plan.set_selected(scene_id)
         if not self._syncing:
             self.viewer.show_scene(scene_id)
         self._render_current()
+
+    # --- adnotacje ---
+    def _push_annotations(self):
+        ann = self.project.annotations
+        self.viewer.set_annotations({"points": ann.get("points", []), "measures": ann.get("measures", [])})
+        self.ann_panel.set_items(ann)
+
+    def _room_renamed(self, room_id: str, name: str):
+        self.project.set_room_name(room_id, name)
+        self.set_dirty()
+        self.viewer.set_tour(self.project.viewer_tour())
+        self._refresh_plan()
+
+    def _start_point(self):
+        self.ann_panel.show_hint("Kliknij miejsce w widoku, w którym ma stać punkt (Esc — anuluj).")
+        self.viewer.setFocus()
+        self.viewer.set_tool("pick")
+
+    def _start_measure(self):
+        self.ann_panel.show_hint("Kliknij pierwszy, potem drugi punkt pomiaru (Esc — anuluj).")
+        self.viewer.setFocus()
+        self.viewer.set_tool("measure")
+
+    def _picked(self, e: dict):
+        from yourlittlestep.ui_panels import PointDialog
+
+        self.ann_panel.show_hint(None)
+        dlg = PointDialog(self)
+        if dlg.exec():
+            self.project.add_point(e["p"], dlg.title.text(), dlg.text.toPlainText(), e.get("scene"))
+            self.set_dirty()
+            self._push_annotations()
+
+    def _measured(self, e: dict):
+        self.ann_panel.show_hint(None)
+        m = self.project.add_measure(e["a"], e["b"])
+        self.set_dirty()
+        self._push_annotations()
+        self.statusBar().showMessage(f"Pomiar: {m['length_m']:.2f} m".replace(".", ","), 6000)
+
+    def _remove_annotation(self, ann_id: str):
+        if self.project.remove_annotation(ann_id):
+            self.set_dirty()
+            self._push_annotations()
+
+    def _goto_annotation(self, ann_id: str):
+        p = next((x for x in self.project.annotations.get("points", []) if x["id"] == ann_id), None)
+        if p and p.get("scene"):
+            self.scene_list.select(p["scene"])
 
     def _viewer_scene(self, scene_id: str):
         """Przejście hotspotem w viewerze → synchronizacja listy, panelu i rzutu."""
@@ -471,6 +538,8 @@ class MainWindow(QMainWindow):
         if rec and rec.get("points_file") and Path(rec["points_file"]).exists():
             pts = np.load(rec["points_file"])["xyz"]
         self.plan.set_data(self.project.scenes, pts)
+        if self.project.layout:
+            self.plan.set_layout(self.project.layout, {r["id"]: self.project.room_name(r["id"]) for r in self.project.layout.get("rooms", [])})
         self.plan.set_selected(self.scene_list.current_id())
 
     def _scene_edited(self, scene_id: str, affects_render: bool):

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import ExifTags, Image
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 PROJECT_SUFFIX = ".ylsproj"
 IMAGE_SUFFIXES = {".jpg", ".jpeg"}
 
@@ -61,6 +61,8 @@ class Project:
     app_version: str | None = None  # wersja aplikacji, która ostatnio zapisała projekt
     # Retusz całego projektu: {"nadir": "inpaint"|"logo"|"none", "nadir_cap_deg", "faces": bool, "logo": ścieżka}
     retouch: dict = field(default_factory=lambda: {"nadir": "inpaint", "nadir_cap_deg": 14.0, "faces": True, "logo": None})
+    # Adnotacje (praca ręczna): nazwy pokoi, punkty informacyjne, pomiary — współrzędne świata [m]
+    annotations: dict = field(default_factory=lambda: {"rooms": {}, "points": [], "measures": []})
     schema_version: int = SCHEMA_VERSION
     path: Path | None = field(default=None, repr=False, compare=False)
 
@@ -103,6 +105,7 @@ class Project:
         return [(s.id, str(self.abs_file(s))) for s in self.scenes if self.abs_file(s).exists()]
 
     def apply_reconstruction(self, result: dict) -> None:
+        self._carry_room_names(result.get("layout"))
         poses = result["poses"]
         for s in self.scenes:
             s.pose = poses.get(s.id)
@@ -110,6 +113,60 @@ class Project:
         self.tour = result.get("tour")
         self.layout = result.get("layout")
         self.furniture = result.get("furniture")
+
+    # --- adnotacje ---
+    def room_name(self, room_id: str) -> str:
+        a = self.annotations.get("rooms", {}).get(room_id, {})
+        if a.get("name"):
+            return a["name"]
+        r = next((r for r in (self.layout or {}).get("rooms", []) if r["id"] == room_id), None)
+        return (r or {}).get("name") or room_id
+
+    def set_room_name(self, room_id: str, name: str) -> None:
+        r = next((r for r in (self.layout or {}).get("rooms", []) if r["id"] == room_id), None)
+        self.annotations.setdefault("rooms", {})[room_id] = {"name": name.strip(), "scenes": list((r or {}).get("scenes", []))}
+
+    def _carry_room_names(self, new_layout: dict | None) -> None:
+        """Nowy rzut (ponowne przetworzenie): nazwa pokoju przechodzi na pokój z największą częścią tych samych zdjęć."""
+        old = self.annotations.get("rooms", {})
+        if not new_layout or not old:
+            return
+        out = {}
+        for r in new_layout.get("rooms", []):
+            best, score = None, 0
+            for a in old.values():
+                sc = len(set(a.get("scenes", [])) & set(r["scenes"]))
+                if sc > score:
+                    best, score = a, sc
+            if best and best.get("name"):
+                out[r["id"]] = {"name": best["name"], "scenes": list(r["scenes"])}
+        self.annotations["rooms"] = out
+
+    def add_point(self, pos: list, title: str, text: str = "", scene: str | None = None) -> dict:
+        import uuid as _u
+
+        p = {"id": _u.uuid4().hex[:8], "pos": [round(float(v), 4) for v in pos], "title": title.strip(), "text": text.strip(),
+             "scene": scene}
+        self.annotations.setdefault("points", []).append(p)
+        return p
+
+    def add_measure(self, a: list, b: list) -> dict:
+        import math as _m
+        import uuid as _u
+
+        m = {"id": _u.uuid4().hex[:8], "a": [round(float(v), 4) for v in a], "b": [round(float(v), 4) for v in b]}
+        m["length_m"] = round(_m.dist(m["a"], m["b"]), 3)
+        self.annotations.setdefault("measures", []).append(m)
+        return m
+
+    def remove_annotation(self, ann_id: str) -> bool:
+        for k in ("points", "measures"):
+            lst = self.annotations.get(k, [])
+            n = len(lst)
+            self.annotations[k] = [x for x in lst if x["id"] != ann_id]
+            if len(self.annotations[k]) != n:
+                return True
+        return False
 
     def viewer_tour(self) -> dict:
         """Dane spaceru dla viewera: wszystkie sceny (nazwa), linki tylko dla scen w grafie."""
@@ -128,14 +185,15 @@ class Project:
                     sc["ceiling"] = s.pose["ceiling"]
             scenes[s.id] = sc
         start = t.get("start") or (self.scenes[0].id if self.scenes else None)
-        out = {"start": start, "scenes": scenes}
+        out = {"start": start, "scenes": scenes,
+               "annotations": {"points": self.annotations.get("points", []), "measures": self.annotations.get("measures", [])}}
         if self.layout and self.layout.get("walls"):
             out["walls"] = self.layout["walls"]
             out["wall_rooms"] = self.layout.get("wall_rooms", [])
             out["lintels"] = self.layout.get("lintels", [])
             hidden = {s.id for s in self.scenes if self.duplicate_of(s.id)}
             fr = (self.furniture or {}).get("rooms", {})
-            out["rooms"] = [{"id": r["id"], "name": r.get("name") or r["id"], "polygon": r["polygon"],
+            out["rooms"] = [{"id": r["id"], "name": self.room_name(r["id"]), "polygon": r["polygon"],
                              "ceiling": r["ceiling_m"], "area": r["area_m2"],
                              "scenes": [x for x in r["scenes"] if x not in hidden],
                              **({"tex_cams": fr[r["id"]]["tex_cams"]} if r["id"] in fr else {})}
@@ -194,6 +252,7 @@ class Project:
             furniture=d.get("furniture"),
             app_version=d.get("app_version"),
             retouch=d.get("retouch") or {"nadir": "inpaint", "nadir_cap_deg": 14.0, "faces": True, "logo": None},
+            annotations=d.get("annotations") or {"rooms": {}, "points": [], "measures": []},
             schema_version=d["schema_version"],
         )
         p.path = Path(path).resolve()
@@ -237,7 +296,12 @@ def _v5_to_v6(d: dict) -> dict:
     return d
 
 
-MIGRATIONS = {0: _v0_to_v1, 1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6}
+def _v6_to_v7(d: dict) -> dict:
+    d.setdefault("annotations", {"rooms": {}, "points": [], "measures": []})
+    return d
+
+
+MIGRATIONS = {0: _v0_to_v1, 1: _v1_to_v2, 2: _v2_to_v3, 3: _v3_to_v4, 4: _v4_to_v5, 5: _v5_to_v6, 6: _v6_to_v7}
 
 
 def migrate(d: dict) -> dict:

@@ -223,6 +223,14 @@ export class Dollhouse {
     this.group.add(mesh);
   }
 
+  furnitureMeshes(): THREE.Object3D[] {
+    return [...this.furniture.values()];
+  }
+
+  pickables(): THREE.Object3D[] {
+    return this.group.children.filter((o) => (o as THREE.Mesh).isMesh && o !== this.lines && !this.markers.children.includes(o));
+  }
+
   setDepth(sceneId: string, tex: THREE.Texture) {
     this.data.rooms.forEach((r, ri) => {
       const k = (this.roomCams.get(r.id) ?? []).indexOf(sceneId);

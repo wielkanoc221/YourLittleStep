@@ -25,6 +25,8 @@ class ViewerWidget(QWebEngineView):
     url_needed = Signal(str)  # viewer potrzebuje panoramy sceny
     dh_needed = Signal(str)  # dollhouse potrzebuje tekstury sceny (niska rozdzielczość)
     mode_changed = Signal(str)  # "pano" | "dollhouse"
+    picked = Signal(dict)  # {"p": [x,y,z], "scene"} — narzędzie „wskaż punkt”
+    measured = Signal(dict)  # {"a": [...], "b": [...], "scene"} — narzędzie „pomiar”
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -48,6 +50,10 @@ class ViewerWidget(QWebEngineView):
             self.dh_needed.emit(e["id"])
         elif e.get("type") == "mode":
             self.mode_changed.emit(e["mode"])
+        elif e.get("type") == "pick":
+            self.picked.emit(e)
+        elif e.get("type") == "measure":
+            self.measured.emit(e)
 
     def _on_loaded(self, ok: bool) -> None:
         self._ready = ok
@@ -87,6 +93,12 @@ class ViewerWidget(QWebEngineView):
                  if Path(r["mesh"]).exists()}
         depth = {sid: self.handler.add_media(Path(p)) for sid, p in furniture["depth"].items() if Path(p).exists()}
         self.run_js(f"window.ylsViewer.setFurniture({json.dumps({'rooms': rooms, 'depth': depth, 'depth_size': furniture['depth_size']})})")
+
+    def set_tool(self, tool: str) -> None:
+        self.run_js(f"window.ylsViewer.setTool({json.dumps(tool)})")
+
+    def set_annotations(self, ann: dict) -> None:
+        self.run_js(f"window.ylsViewer.setAnnotations({json.dumps(ann)})")
 
     def set_mode(self, mode: str) -> None:
         self.run_js(f"window.ylsViewer.setMode({json.dumps(mode)})")

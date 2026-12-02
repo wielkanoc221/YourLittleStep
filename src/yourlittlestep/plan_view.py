@@ -34,6 +34,7 @@ class PlanView(QWidget):
         self.approx: set[str] = set()
         self.edges: list[tuple[str, str]] = []
         self.layout: dict | None = None
+        self.names: dict = {}
         self.points = np.zeros((0, 2), np.float32)
         self.selected: str | None = None
         self.view_yaw: float | None = None  # bieżący yaw viewera (°) dla wybranej sceny
@@ -60,8 +61,9 @@ class PlanView(QWidget):
             self.points = np.zeros((0, 2), np.float32)
         self.fit()
 
-    def set_layout(self, layout: dict | None) -> None:
+    def set_layout(self, layout: dict | None, names: dict | None = None) -> None:
         self.layout = layout
+        self.names = names or {}
         self.fit()
 
     def set_edges(self, edges) -> None:
@@ -163,8 +165,10 @@ class PlanView(QWidget):
                 p.setBrush(CAM_SEL if sel else CAM)
             rad = 6.5 if sel else (5.5 if sid == self._hover else 4.5)
             p.drawEllipse(q, rad, rad)
-            p.setPen(CAM_SEL if sel else TXT)
-            p.drawText(q + QPointF(7, -6), name)
+            # przy rzucie: numer tylko wybranej / wskazanej sceny (mniej szumu wokół nazw pokoi)
+            if sel or sid == self._hover or not (self.layout and self.layout.get("rooms")) or self._scale > 70:
+                p.setPen(CAM_SEL if sel else TXT)
+                p.drawText(q + QPointF(7, -6), name)
         # skala
         p.setPen(QPen(TXT, 1.5))
         px1 = self._scale
@@ -196,8 +200,27 @@ class PlanView(QWidget):
         for r in self.layout["rooms"]:
             c = np.array(r["polygon"]).mean(0)
             q = self.to_px(c)
-            label = f"{r.get('name') or r['id']}\n{r['area_m2']:.1f} m²".replace(".", ",")
+            label = f"{self.names.get(r['id']) or r.get('name') or r['id']}\n{r['area_m2']:.1f} m²".replace(".", ",")
             p.drawText(QRectF(q.x() - 60, q.y() + 8, 120, 34), Qt.AlignHCenter | Qt.AlignTop, label)
+
+        # długości ścian (krawędzie wielokątów ≥ 0,6 m), opis po wewnętrznej stronie
+        if self._scale > 35:
+            f2 = QFont(self.font())
+            f2.setPointSizeF(7.5)
+            p.setFont(f2)
+            p.setPen(QColor(180, 186, 196))
+            for r in self.layout["rooms"]:
+                P = np.array(r["polygon"])
+                for i in range(len(P)):
+                    a, b = P[i], P[(i + 1) % len(P)]
+                    L = float(np.linalg.norm(b - a))
+                    if L < 0.6:
+                        continue
+                    d = (b - a) / L
+                    inward = np.array([-d[1], d[0]])  # CCW → wnętrze po lewej
+                    mid = (a + b) / 2 + inward * (11 / self._scale)
+                    q = self.to_px(mid)
+                    p.drawText(QRectF(q.x() - 30, q.y() - 7, 60, 14), Qt.AlignCenter, f"{L:.2f}".replace(".", ","))
 
     def _draw_fov(self, p: QPainter, q: QPointF, head: np.ndarray):
         base = math.degrees(math.atan2(head[0], head[1]))  # azymut „na wprost” (od +Y, zgodnie z zegarem)

@@ -4,6 +4,17 @@ Format: `MAJOR.MINOR.PATCH`. Nowy krok planu → MINOR, poprawka → PATCH. Każ
 numer buildu z CI i skrót commita (np. `0.8.0 (build 142, a1b2c3d)`), widoczne w *Pomoc → O programie*.
 Wersje do 0.7.1 nadane wstecz (tagi w git wskazują odpowiednie commity).
 
+## 0.10.0 — 2026-12-02
+- Adnotacje (krok 9 — jedyna praca ręczna):
+  - nazwy pomieszczeń: pole *Pomieszczenie* w panelu sceny; widoczne na rzucie, w dollhouse i w etykietach;
+    zachowywane przy ponownym przetworzeniu (dopasowanie po zdjęciach),
+  - punkty informacyjne: *+ Punkt informacyjny* → klik w panoramie lub dollhouse → tytuł i opis; ikona ⓘ przypięta
+    w 3D, widoczna z każdego punktu w linii wzroku; kliknięcie otwiera kartę z opisem,
+  - pomiary: *+ Pomiar* → dwa kliknięcia, podgląd odległości na żywo; wymiar w metrach w panoramie i dollhouse,
+  - lista adnotacji z usuwaniem; Esc anuluje narzędzie.
+- Rzut: długości ścian (po przybliżeniu), mniej etykiet scen przy nazwach pokoi.
+- Projekt: schemat v7 (`annotations`).
+
 ## 0.9.2 — 2026-12-02
 - Testy: warunek ruchu przy przejściu niezależny od liczby klatek (programowy WebGL w CI rysuje ~4 kl./s).
 

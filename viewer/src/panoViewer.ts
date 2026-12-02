@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { Annotations, type AnnotationData } from "./annotations";
 import { Dollhouse, type DhRoom } from "./dollhouse";
 
 export type ViewerState = { status: "idle" | "loading" | "loaded" | "error"; error?: string; url?: string; scene?: string };
@@ -18,8 +19,9 @@ export type TourScene = {
 };
 export type Tour = {
   start: string | null; scenes: Record<string, TourScene>; walls?: number[][];
-  wall_rooms?: string[]; lintels?: number[][]; rooms?: DhRoom[];
+  wall_rooms?: string[]; lintels?: number[][]; rooms?: DhRoom[]; annotations?: AnnotationData;
 };
+export type Tool = "none" | "pick" | "measure";
 export type Mode = "pano" | "dollhouse";
 
 const SEG_U = 256, SEG_V = 128;
@@ -191,6 +193,9 @@ export class PanoViewer {
   private depthTex = new Map<string, THREE.Texture>();
   private furnErrors: string[] = [];
   private cursor: THREE.Mesh;
+  private ann: Annotations;
+  tool: Tool = "none";
+  private measureA: number[] | null = null;
   private aim: TourLink | null = null; // punkt, do którego prowadzi kliknięcie w bieżące miejsce
   private tasks: ((now: number) => boolean)[] = []; // animacje: zwracają true po zakończeniu
 
@@ -209,6 +214,8 @@ export class PanoViewer {
     this.cursor.rotation.x = -Math.PI / 2;
     this.cursor.renderOrder = 11;
     this.scene.add(this.cursor);
+    this.ann = new Annotations(el);
+    this.scene.add(this.ann.group);
     this.label = document.createElement("div");
     this.label.className = "yls-label";
     el.appendChild(this.label);
@@ -229,6 +236,7 @@ export class PanoViewer {
   setTour(tour: Tour) {
     const old = this.tour.scenes;
     this.tour = tour;
+    this.ann.set(tour.annotations);
     for (const [id, s] of Object.entries(tour.scenes)) {
       if (!s.url && old[id]?.url) s.url = old[id].url; // zachowaj znane adresy
       const n = this.nodes.get(id);
@@ -300,6 +308,43 @@ export class PanoViewer {
         this.dh?.setDepth(sid, t);
       }).catch((e) => { this.furnErrors.push(`${sid}: ${e}`); });
     }
+  }
+
+  setAnnotations(a: AnnotationData) {
+    this.tour.annotations = a;
+    this.ann.set(a);
+  }
+
+  /** Narzędzie: "pick" (jedno kliknięcie → punkt 3D), "measure" (dwa kliknięcia → pomiar), "none". */
+  setTool(t: Tool) {
+    this.tool = t;
+    this.measureA = null;
+    this.ann.endPreview();
+    this.renderer.domElement.style.cursor = t === "none" ? "grab" : "crosshair";
+    (this.cursor.material as THREE.MeshBasicMaterial).opacity = 0;
+  }
+
+  /** Punkt 3D (świat) pod pikselem ekranu: bryła bieżącej panoramy (ściany, podłoga) + meble; w dollhouse — model. */
+  pickWorld(clientX: number, clientY: number): number[] | null {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    if (this.mode === "pano") this.updateCamera();
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const targets: THREE.Object3D[] = [];
+    if (this.mode === "pano") {
+      const n = this.sceneId ? this.nodes.get(this.sceneId) : undefined;
+      if (n) { n.group.updateMatrixWorld(true); targets.push(n.mesh); }
+      if (this.dh) targets.push(...this.dh.furnitureMeshes());
+    } else if (this.dh) targets.push(...this.dh.pickables());
+    const hit = this.raycaster.intersectObjects(targets, false)[0];
+    if (!hit) return null;
+    return [hit.point.x, -hit.point.z, hit.point.y];
+  }
+
+  /** Testy/automatyzacja: wskazanie po współrzędnych względem kontenera. */
+  pickAt(x: number, y: number) {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    return this.pickWorld(r.left + x, r.top + y);
   }
 
   /** Stan mebli (diagnostyka/testy): ile siatek i map głębi wczytano, ile błędów. */
@@ -882,6 +927,9 @@ export class PanoViewer {
     this.tasks = this.tasks.filter((f) => !f(now));
     if (this.mode === "dollhouse" && !this.flying) this.controls.update();
     if (this.dh) this.dh.updateLabels(this.camera, this.el.clientWidth, this.el.clientHeight);
+    const eyeW = [this.eye.x, -this.eye.z];
+    this.ann.update(this.camera, this.el.clientWidth, this.el.clientHeight, (w) =>
+      this.mode === "dollhouse" || (!this.busy && Math.hypot(w[0] - eyeW[0], w[1] - eyeW[1]) < 9 && this.lineOfSight(eyeW, [w[0], w[1]])));
     if (!this.busy && !this.hotspots.userData.fading)
       for (const h of this.hotspots.children) {
         const mat = (h as THREE.Mesh).material as THREE.MeshBasicMaterial;
@@ -934,6 +982,14 @@ export class PanoViewer {
     return best;
   }
 
+  private annPick(e: PointerEvent): THREE.Object3D | null {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    this.pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    this.updateCamera();
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    return this.raycaster.intersectObjects(this.ann.pointSprites().filter((o) => o.visible), false)[0]?.object ?? null;
+  }
+
   private pick(e: PointerEvent): THREE.Object3D | null {
     const r = this.renderer.domElement.getBoundingClientRect();
     this.pointer.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
@@ -952,6 +1008,28 @@ export class PanoViewer {
       c.setPointerCapture(e.pointerId);
     });
     c.addEventListener("pointerup", (e) => {
+      const clickish = (drag && drag.moved < 6) || (dhDown && Math.hypot(e.clientX - dhDown.x, e.clientY - dhDown.y) < 6);
+      if (this.tool !== "none" && clickish && !this.flying && !this.busy) {
+        const p = this.pickWorld(e.clientX, e.clientY);
+        drag = null; dhDown = null;
+        if (!p) return;
+        if (this.tool === "pick") {
+          this.setTool("none");
+          this.emit({ type: "pick", p, scene: this.sceneId, mode: this.mode });
+        } else if (!this.measureA) {
+          this.measureA = p;
+          this.ann.startPreview(p);
+        } else {
+          const a = this.measureA;
+          this.setTool("none");
+          this.emit({ type: "measure", a, b: p, scene: this.sceneId });
+        }
+        return;
+      }
+      if (this.mode === "pano" && drag && drag.moved < 6 && !this.busy) {
+        const hp = this.annPick(e);
+        if (hp) { this.ann.openCard(hp.userData.point); drag = null; return; }
+      }
       if (this.mode !== "pano") {
         if (dhDown && Math.hypot(e.clientX - dhDown.x, e.clientY - dhDown.y) < 6 && this.dh && !this.flying) {
           const r = c.getBoundingClientRect();
@@ -975,6 +1053,8 @@ export class PanoViewer {
       drag = null;
     });
     c.addEventListener("pointermove", (e) => {
+      if (this.tool === "measure" && this.measureA && !drag) this.ann.updatePreview(this.pickWorld(e.clientX, e.clientY));
+      if (this.tool !== "none" && !drag) return;
       if (this.mode !== "pano") {
         if (!this.dh || this.flying) return;
         const r = c.getBoundingClientRect();

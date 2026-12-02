@@ -140,6 +140,7 @@ class ScenePanel(QWidget):
     """Właściwości sceny + stos operacji. Emituje `edited` po każdej zmianie."""
 
     edited = Signal(str, bool)  # scene_id, czy zmienia render
+    room_renamed = Signal(str, str)  # room_id, nowa nazwa
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -155,7 +156,12 @@ class ScenePanel(QWidget):
         self.floor.valueChanged.connect(self._floor_changed)
         self.info = QLabel()
         self.info.setWordWrap(True)
+        self.room = QLineEdit()
+        self.room.setPlaceholderText("np. Salon")
+        self.room.editingFinished.connect(self._room_changed)
+        self._room_id = None
         f.addRow("Nazwa", self.name)
+        f.addRow("Pomieszczenie", self.room)
         f.addRow("Piętro", self.floor)
         f.addRow(self.info)
         v.addWidget(g)
@@ -183,6 +189,15 @@ class ScenePanel(QWidget):
         v.addWidget(g2)
         v.addStretch(1)
         self.setEnabled(False)
+
+    def set_room(self, room_id: str | None, name: str = "") -> None:
+        self._room_id = room_id
+        self.room.setEnabled(room_id is not None)
+        self.room.setText(name if room_id else "")
+
+    def _room_changed(self):
+        if self._room_id and self.room.text().strip():
+            self.room_renamed.emit(self._room_id, self.room.text().strip())
 
     def set_scene(self, s: Scene | None) -> None:
         self.scene = s
@@ -267,6 +282,80 @@ class ScenePanel(QWidget):
         if self.scene and v != self.scene.floor:
             self.scene.floor = v
             self.edited.emit(self.scene.id, False)
+
+
+class AnnotationsPanel(QWidget):
+    """Punkty informacyjne i pomiary: dodawanie (narzędzia viewera), lista, usuwanie, przejście do miejsca."""
+
+    add_point = Signal()
+    add_measure = Signal()
+    remove = Signal(str)
+    activate = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        g = QGroupBox("Adnotacje")
+        gv = QVBoxLayout(g)
+        row = QHBoxLayout()
+        self.btn_point = QPushButton("+ Punkt informacyjny")
+        self.btn_point.setToolTip("Kliknij miejsce w panoramie lub dollhouse, potem wpisz opis (Esc — anuluj)")
+        self.btn_measure = QPushButton("+ Pomiar")
+        self.btn_measure.setToolTip("Kliknij dwa punkty — wymiar w metrach (Esc — anuluj)")
+        self.btn_point.clicked.connect(self.add_point.emit)
+        self.btn_measure.clicked.connect(self.add_measure.emit)
+        row.addWidget(self.btn_point)
+        row.addWidget(self.btn_measure)
+        gv.addLayout(row)
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
+        self.hint.setVisible(False)
+        gv.addWidget(self.hint)
+        self.list = QListWidget()
+        self.list.setMaximumHeight(140)
+        self.list.itemDoubleClicked.connect(lambda it: self.activate.emit(it.data(Qt.UserRole)))
+        gv.addWidget(self.list)
+        self.btn_del = QPushButton("Usuń zaznaczone")
+        self.btn_del.clicked.connect(lambda: self.list.currentItem() and self.remove.emit(self.list.currentItem().data(Qt.UserRole)))
+        gv.addWidget(self.btn_del)
+        v.addWidget(g)
+
+    def show_hint(self, text: str | None):
+        self.hint.setText(f"<i>{text}</i>" if text else "")
+        self.hint.setVisible(bool(text))
+
+    def set_items(self, ann: dict):
+        self.list.clear()
+        for p in ann.get("points", []):
+            it = QListWidgetItem(f"ⓘ {p['title']}")
+            it.setData(Qt.UserRole, p["id"])
+            it.setToolTip(p.get("text") or "")
+            self.list.addItem(it)
+        for m in ann.get("measures", []):
+            it = QListWidgetItem(f"↔ {m['length_m']:.2f} m".replace(".", ","))
+            it.setData(Qt.UserRole, m["id"])
+            self.list.addItem(it)
+
+
+class PointDialog(QDialog):
+    def __init__(self, parent=None, title: str = "", text: str = ""):
+        from PySide6.QtWidgets import QPlainTextEdit
+
+        super().__init__(parent)
+        self.setWindowTitle("Punkt informacyjny")
+        f = QFormLayout(self)
+        self.title = QLineEdit(title)
+        self.title.setPlaceholderText("np. Nowe okna (2024)")
+        self.text = QPlainTextEdit(text)
+        self.text.setPlaceholderText("Opis widoczny po kliknięciu punktu")
+        self.text.setFixedHeight(90)
+        f.addRow("Tytuł", self.title)
+        f.addRow("Opis", self.text)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(lambda: self.title.text().strip() and self.accept())
+        bb.rejected.connect(self.reject)
+        f.addRow(bb)
 
 
 class RetouchDialog(QDialog):

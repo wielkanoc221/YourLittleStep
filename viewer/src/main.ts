@@ -26,6 +26,7 @@ btns.forEach((b) => b.addEventListener("click", () => void viewer?.setMode(b.dat
 if (viewer) viewer.onMode = paint;
 setInterval(() => { modeBar.style.display = viewer?.hasDollhouse() ? "flex" : "none"; }, 300);
 window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { viewer?.setTool("none"); return; }
   if (e.key === "d" || e.key === "D") void viewer?.setMode(viewer.mode === "pano" ? "dollhouse" : "pano");
 });
 
@@ -42,6 +43,9 @@ declare global {
       setMode(m: Mode, sceneId?: string): Promise<void>;
       walkTo(x: number, y: number): Promise<string | null>;
       furnitureStatus(): { meshes: number; depth: number; errors: string[]; expected: number } | null;
+      setAnnotations(a: unknown): void;
+      setTool(t: "none" | "pick" | "measure"): void;
+      pickAt(x: number, y: number): number[] | null;
       showScene(id: string, opts?: { yaw?: number; pitch?: number; keepView?: boolean; fadeMs?: number }): Promise<void>;
       goToLink(to: string): Promise<void>;
       setView(y: number, p: number, f?: number): void;
@@ -64,6 +68,9 @@ window.ylsViewer = {
   setMode: async (m, id) => { await viewer?.setMode(m, id); },
   walkTo: async (x, y) => (await viewer?.walkTo(x, y)) ?? null,
   furnitureStatus: () => viewer?.furnitureStatus() ?? null,
+  setAnnotations: (a) => viewer?.setAnnotations(a as never),
+  setTool: (t) => viewer?.setTool(t),
+  pickAt: (x, y) => viewer?.pickAt(x, y) ?? null,
   showScene: async (id, o) => { await viewer?.showScene(id, o); },
   goToLink: async (to) => {
     const v = viewer as any;
