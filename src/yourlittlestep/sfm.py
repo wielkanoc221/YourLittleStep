@@ -43,12 +43,18 @@ Progress = Callable[[str, float, str], None]  # (etap, 0..1 całości, opis)
 STAGES = [("prep", 0.12, "Przygotowanie zdjęć"), ("features", 0.36, "Wykrywanie cech"),
           ("matching", 0.20, "Dopasowywanie zdjęć"), ("mapping", 0.06, "Wyznaczanie pozycji"),
           ("analysis", 0.02, "Analiza i skala"), ("layout", 0.04, "Obrys pomieszczeń"),
-          ("furniture", 0.20, "Meble 3D")]
+          ("furniture", 0.20, "Meble 3D"), ("dense", 0.0, "Gęste 3D (GPU)")]
+
+
+DENSE_SHARE = 0.45  # tryb GPU: udział gęstego 3D w pasku postępu
+_dense_on = [False]
 
 
 def _stage_base(stage: str) -> tuple[float, float, str]:
     acc = 0.0
     for s, w, label in STAGES:
+        if _dense_on[0]:
+            w = DENSE_SHARE if s == "dense" else w * (1 - DENSE_SHARE)
         if s == stage:
             return acc, w, label
         acc += w
@@ -583,10 +589,36 @@ def _emit(progress: Progress | None, stage: str, frac: float, msg: str = ""):
         progress(stage, base + w * min(max(frac, 0.0), 1.0), msg or label)
 
 
+def _dense_step(work, poses, layout, duplicates, furniture, paths, params, progress, stats, warnings):
+    """Tryb GPU: gęste meble z COLMAP CUDA; błąd → zostają meble trybu uniwersalnego."""
+    from yourlittlestep import dense
+
+    ok, why = dense.available()
+    if not ok:
+        warnings.append(f"Gęste 3D niedostępne ({why}) — użyto trybu uniwersalnego.")
+        stats["dense"] = f"niedostępne: {why}"
+        return furniture
+    _emit(progress, "dense", 0.0)
+    try:
+        F = dense.build_dense(work, poses, layout, duplicates, furniture, paths, params.nadir_cap_deg,
+                              lambda f: _emit(progress, "dense", f, f"Gęste 3D (GPU) · {f * 100:.0f}%"))
+    except Exception as e:  # noqa: BLE001
+        warnings.append(f"Gęste 3D (GPU) nie powiodło się — użyto trybu uniwersalnego: {str(e)[:300]}")
+        stats["dense"] = f"błąd: {str(e)[:300]}"
+        return furniture
+    stats["dense"] = "ok"
+    stats["dense_points"] = F.get("dense_points", 0)
+    stats["dense_rooms"] = sum(1 for r in F["rooms"].values() if r.get("mode") == "dense")
+    return F
+
+
 def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, progress: Progress | None = None) -> dict:
     t0 = time.time()
     devices.CURRENT["device"] = params.device
     devices.USED.clear()
+    from yourlittlestep import dense as _dense
+
+    _dense_on[0] = params.device == "gpu" and _dense.available()[0]
     timings: dict[str, float] = {}
     _last = [time.time(), None]
 
@@ -711,6 +743,9 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
             furniture = build_furniture(work, pp["poses"], layout, tour["duplicates"], lambda f: _emit(progress, "furniture", f))
         except Exception as e:  # noqa: BLE001 — meble są dodatkiem: błąd nie może zatrzymać reszty
             warnings.append(f"Meble 3D niedostępne: {e}")
+        if params.device == "gpu":
+            furniture = _dense_step(work, pp["poses"], layout, tour["duplicates"], furniture, dict(scenes), params,
+                                    progress, stats, warnings)
         if furniture:
             stats["furniture_m2"] = round(sum(r["area_m2"] for r in furniture["rooms"].values()), 2)
     stats["tour_links"] = len(tour["edges"])
@@ -733,7 +768,7 @@ def run_pipeline(scenes: list[tuple[str, str]], work: Path, params: SfmParams, p
     result["stats"]["providers"] = dict(devices.USED)
     result["stats"]["stage_s"] = timings
     (work / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    _emit(progress, "layout", 1.0, "Gotowe")
+    _emit(progress, "dense", 1.0, "Gotowe")
     return result
 
 

@@ -38,6 +38,21 @@ jobs:
       - name: Zbuduj model obrysu (HorizonNet → ONNX)
         if: steps.models.outputs.cache-hit != 'true'
         run: uv run --no-project --index https://download.pytorch.org/whl/cpu --with torch==2.10.0 --with torchvision==0.25.0 --with onnx==1.20.1 --with onnxruntime==1.23.2 --with numpy python -I tools/build_models.py
+      - name: COLMAP CUDA (cache)
+        id: colmapcuda
+        uses: actions/cache@v4
+        with:
+          path: src/yourlittlestep/colmap_cuda
+          key: colmap-cuda-${{ hashFiles('tools/fetch_colmap_cuda.py') }}
+      - name: Pobierz COLMAP CUDA
+        if: steps.colmapcuda.outputs.cache-hit != 'true'
+        run: uv run python tools/fetch_colmap_cuda.py
+      - name: COLMAP CUDA uruchamia się (bez karty — tylko ładowanie DLL)
+        shell: pwsh
+        run: |
+          & src/yourlittlestep/colmap_cuda/bin/colmap.exe help | Select-Object -First 3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & src/yourlittlestep/colmap_cuda/bin/colmap.exe patch_match_stereo -h | Select-String "PatchMatchStereo.depth_min"
       - run: uv run pytest -q
 
       - name: Dane referencyjne (Release 1, cache)
@@ -72,12 +87,18 @@ jobs:
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "Wersja $v, build ${{ github.run_number }}"
       - name: PyInstaller
-        run: uv run pyinstaller --noconfirm --windowed --version-file version_info.txt --add-data "src/yourlittlestep/build_info.json:yourlittlestep" --name YourLittleStep --paths src --collect-all pycolmap --add-data "src/yourlittlestep/viewer_dist:yourlittlestep/viewer_dist" --add-data "src/yourlittlestep/models:yourlittlestep/models" --collect-all onnxruntime src/yourlittlestep/__main__.py
+        run: uv run pyinstaller --noconfirm --windowed --version-file version_info.txt --add-data "src/yourlittlestep/build_info.json:yourlittlestep" --name YourLittleStep --paths src --collect-all pycolmap --add-data "src/yourlittlestep/viewer_dist:yourlittlestep/viewer_dist" --add-data "src/yourlittlestep/models:yourlittlestep/models" --collect-all onnxruntime --add-data "src/yourlittlestep/colmap_cuda:yourlittlestep/colmap_cuda" src/yourlittlestep/__main__.py
       - name: Smoke test .exe
         shell: pwsh
         run: |
           $p = Start-Process dist/YourLittleStep/YourLittleStep.exe -ArgumentList "--smoke" -PassThru -Wait
           if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+      - name: Diagnostyka GPU w spakowanym .exe
+        shell: pwsh
+        run: |
+          $p = Start-Process dist/YourLittleStep/YourLittleStep.exe -ArgumentList "--diag diag.json" -PassThru -Wait
+          Get-Content diag.json
+          uv run python -c "import json; d=json.load(open('diag.json', encoding='utf-8')); assert 'DmlExecutionProvider' in d['onnxruntime']['providers'], d"
       - name: SfM w spakowanym .exe (proces potomny, 7 zdjęć)
         shell: pwsh
         run: |

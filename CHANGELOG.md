@@ -4,6 +4,14 @@ Format: `MAJOR.MINOR.PATCH`. Nowy krok planu → MINOR, poprawka → PATCH. Każ
 numer buildu z CI i skrót commita (np. `0.8.0 (build 142, a1b2c3d)`), widoczne w *Pomoc → O programie*.
 Wersje do 0.7.1 nadane wstecz (tagi w git wskazują odpowiednie commity).
 
+## 0.12.0 — 2026-12-02
+- **Gęste 3D na karcie NVIDIA** (opcja *Karta graficzna NVIDIA* przy *Przetwórz*): meble i przedmioty
+  odtwarzane przestrzennie z wielu zdjęć (COLMAP CUDA, dołączony do programu), zamiast uproszczonych brył.
+  Tekstury jak dotąd z panoram. Gdy coś się nie uda → automatycznie tryb uniwersalny (z komunikatem).
+- Okno wyboru pokazuje, czy gęste 3D jest dostępne; pasek postępu obejmuje etap „Gęste 3D (GPU)”.
+- *Pomoc → Diagnostyka GPU…*: karta, sterownik, DirectML, COLMAP CUDA, próbna sesja (szczegóły do skopiowania).
+- Poprawka: pasek postępu nie cofa się na końcu przetwarzania.
+
 ## 0.11.0 — 2026-12-02
 - Wybór urządzenia przy *Przetwórz* (F5): **Karta graficzna NVIDIA** (z nazwą karty) albo **Procesor**;
   opcja GPU wyszarzona, gdy nie wykryto karty NVIDIA. Wybór zapamiętywany.

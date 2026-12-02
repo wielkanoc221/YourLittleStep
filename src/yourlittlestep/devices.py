@@ -44,6 +44,36 @@ def gpu_runtime_available() -> bool:
         return False
 
 
+def diagnose() -> dict:
+    """Stan GPU dla „Pomoc → Diagnostyka GPU” i CI: sterownik, ONNX Runtime, COLMAP CUDA, próbna sesja."""
+    out: dict = {"nvidia": detect_nvidia()}
+    try:
+        import onnxruntime as ort
+
+        out["onnxruntime"] = {"version": ort.__version__, "providers": ort.get_available_providers(),
+                              "package_dir": os.path.dirname(ort.__file__),
+                              "dlls": sorted(f for f in os.listdir(os.path.join(os.path.dirname(ort.__file__), "capi"))
+                                             if f.lower().endswith((".dll", ".so", ".pyd")))}
+    except Exception as e:  # noqa: BLE001
+        out["onnxruntime"] = {"error": str(e)}
+    from yourlittlestep import dense
+
+    exe = dense.colmap_exe()
+    out["colmap_cuda"] = str(exe) if exe else None
+    out["dense_available"], out["dense_reason"] = dense.available()
+    from pathlib import Path
+
+    m = Path(__file__).parent / "models" / "depth_anything_v2_small.onnx"
+    if m.exists():
+        USED.pop("probe", None)
+        try:
+            session(m, "probe", device="gpu")
+            out["probe_session"] = USED.get("probe")
+        except Exception as e:  # noqa: BLE001
+            out["probe_session"] = f"błąd: {e}"
+    return out
+
+
 def session(path, name: str | None = None, device: str | None = None):
     """InferenceSession na wybranym urządzeniu; przy błędzie GPU — po cichu CPU (zapis w USED)."""
     import onnxruntime as ort

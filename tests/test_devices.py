@@ -40,3 +40,12 @@ def test_session_falls_back_to_cpu(tmp_path):
 def test_detect_nvidia_shape():
     r = devices.detect_nvidia()
     assert "available" in r and (r["available"] or r["reason"])
+
+
+def test_dense_info_shown(qapp):
+    from PySide6.QtWidgets import QLabel
+
+    nv = {"available": True, "name": "RTX"}
+    d = DeviceDialog(nv, gpu_runtime=False, dense=(True, ""))
+    assert d.gpu.isEnabled()  # sama CUDA wystarczy
+    assert any("Gęste 3D" in w.text() for w in d.findChildren(QLabel))

@@ -12,3 +12,5 @@ src/yourlittlestep/models/*.onnx
 tools/.cache/
 src/yourlittlestep/build_info.json
 version_info.txt
+src/yourlittlestep/colmap_cuda/
+src/yourlittlestep/colmap_cuda.zip.part

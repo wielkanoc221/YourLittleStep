@@ -172,7 +172,24 @@ class MainWindow(QMainWindow):
         self.act_cancel = self._act(r, "&Anuluj", self.cancel_processing, "Esc")
         self.act_cancel.setEnabled(False)
         h_menu = self.menuBar().addMenu("Pomo&c")
+        self._act(h_menu, "&Diagnostyka GPU…", self.show_gpu_diag)
         self._act(h_menu, "&O programie", self.show_about)
+
+    def show_gpu_diag(self):
+        import json
+
+        from yourlittlestep import devices
+
+        d = devices.diagnose()
+        nv = d["nvidia"]
+        lines = [f"Karta NVIDIA: {nv.get('name', '—')} (sterownik {nv.get('driver', '—')}, {nv.get('memory_mb', 0)} MB)"
+                 if nv["available"] else f"Karta NVIDIA: brak — {nv['reason']}",
+                 f"Sieci neuronowe na GPU (DirectML): {'tak' if 'DmlExecutionProvider' in d['onnxruntime'].get('providers', []) else 'nie'}"
+                 f" · próba: {d.get('probe_session', '—')}",
+                 f"Gęste 3D (COLMAP CUDA): {'tak' if d['dense_available'] else 'nie — ' + d['dense_reason']}"]
+        box = QMessageBox(QMessageBox.Information, "Diagnostyka GPU", "\n".join(lines), parent=self)
+        box.setDetailedText(json.dumps(d, ensure_ascii=False, indent=1))
+        box.exec()
 
     def show_about(self):
         i = info()
@@ -502,7 +519,10 @@ class MainWindow(QMainWindow):
         from yourlittlestep.ui_panels import DeviceDialog
 
         st = QSettings("YourLittleStep", "YourLittleStep")
-        dlg = DeviceDialog(devices.detect_nvidia(), devices.gpu_runtime_available(), st.value("device", "gpu"), self)
+        from yourlittlestep import dense
+
+        dlg = DeviceDialog(devices.detect_nvidia(), devices.gpu_runtime_available(), st.value("device", "gpu"), self,
+                           dense=dense.available())
         self._device_dialog = dlg  # dla testów
         if dlg.exec() != DeviceDialog.Accepted:
             return None
@@ -542,7 +562,7 @@ class MainWindow(QMainWindow):
         rooms = f" · rzut: {st['rooms']} pomieszczeń, {st['area_m2']:.1f} m²".replace(".", ",") if st.get("rooms") else ""
         self._sfm_end(f"Pozycje: {st['registered']}/{st['total']} zdjęć w {st['duration_s']:.0f} s · "
                       f"spacer: {st.get('tour_links', 0)} przejść, {st.get('tour_duplicates', 0)} duplikatów pominiętych{rooms}"
-                      f" · {st.get('device', 'CPU')}")
+                      f" · {st.get('device', 'CPU')}" + (f" · gęste 3D: {st['dense_rooms']} pokoje" if st.get("dense_rooms") else ""))
         if result["warnings"]:
             names = [self.project.scene(i).name for i in result["missing"]]
             extra = ("\n\nBez pozycji: " + ", ".join(names)) if names else ""
@@ -608,6 +628,14 @@ def main() -> int:
 
         i = sys.argv.index("--sfm-cli")
         return cli(sys.argv[i + 1:])
+    if "--diag" in sys.argv:  # stan GPU do pliku JSON (CI / wsparcie)
+        import json
+
+        from yourlittlestep import devices
+
+        i = sys.argv.index("--diag")
+        Path(sys.argv[i + 1]).write_text(json.dumps(devices.diagnose(), ensure_ascii=False, indent=1), encoding="utf-8")
+        return 0
     register_scheme()
     app = QApplication(sys.argv)
     app.setApplicationName("YourLittleStep")

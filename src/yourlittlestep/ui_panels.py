@@ -436,13 +436,13 @@ class EquipmentDialog(QDialog):
 class DeviceDialog(QDialog):
     """Wybór urządzenia przed przetwarzaniem: karta NVIDIA (wyszarzona, gdy brak) albo procesor."""
 
-    def __init__(self, nvidia: dict, gpu_runtime: bool, last: str = "gpu", parent=None):
+    def __init__(self, nvidia: dict, gpu_runtime: bool, last: str = "gpu", parent=None, dense=(False, "")):
         super().__init__(parent)
         self.setWindowTitle("Przetwarzanie — urządzenie")
         from PySide6.QtWidgets import QButtonGroup, QLabel, QRadioButton, QVBoxLayout
 
         v = QVBoxLayout(self)
-        ok_gpu = bool(nvidia.get("available")) and gpu_runtime
+        ok_gpu = bool(nvidia.get("available")) and (gpu_runtime or dense[0])
         gname = nvidia.get("name", "")
         self.gpu = QRadioButton(f"Karta graficzna NVIDIA — {gname}" if gname else "Karta graficzna NVIDIA")
         self.cpu = QRadioButton("Procesor")
@@ -459,7 +459,14 @@ class DeviceDialog(QDialog):
             why.setStyleSheet("color: gray; margin-left: 22px;")
             v.addWidget(why)
         v.addWidget(self.cpu)
-        note = QLabel("GPU przyspiesza sieci neuronowe (obrys pokoi, głębia mebli, retusz). Wynik jest ten sam.")
+        if ok_gpu:
+            txt = ("Gęste 3D: meble i przedmioty odtworzone przestrzennie ze zdjęć (CUDA). Dłużej, znacznie lepszy dollhouse."
+                   if dense[0] else f"Gęste 3D niedostępne ({dense[1]}) — GPU tylko przyspieszy sieci neuronowe.")
+            info = QLabel(txt)
+            info.setWordWrap(True)
+            info.setStyleSheet("margin-left: 22px;")
+            v.addWidget(info)
+        note = QLabel("Procesor: tryb uniwersalny (meble jako bryły z map głębi). Działa na każdym komputerze.")
         note.setWordWrap(True)
         note.setStyleSheet("color: gray;")
         v.addWidget(note)
