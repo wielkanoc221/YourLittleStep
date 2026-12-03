@@ -505,7 +505,8 @@ class MainWindow(QMainWindow):
         if device is None:
             return
         eq = self.project.equipment
-        params = SfmParams(nadir_cap_deg=eq.nadir_cap_deg, camera_height_m=eq.camera_height_m, device=device)
+        params = SfmParams(nadir_cap_deg=eq.nadir_cap_deg, camera_height_m=eq.camera_height_m, device=device,
+                           dense_quality=getattr(self, "_dense_quality", "auto"))
         self._sfm_started = time.time()
         self.runner.start(scenes, sfm_work_dir(signature(scenes, params)), params)
         self.act_process.setEnabled(False)
@@ -521,13 +522,21 @@ class MainWindow(QMainWindow):
         st = QSettings("YourLittleStep", "YourLittleStep")
         from yourlittlestep import dense
 
-        dlg = DeviceDialog(devices.detect_nvidia(), devices.gpu_runtime_available(), st.value("device", "gpu"), self,
-                           dense=dense.available())
+        nv = devices.detect_nvidia()
+        rate = float(st.value("dense_rate_s", 0) or 0)
+        n_sc = len(self.project.sfm_inputs())
+        n_rooms = len((self.project.layout or {}).get("rooms", [])) or max(1, round(n_sc / 6))
+        est = {k: dense.estimate_minutes(k, n_sc, n_rooms, rate) for k in dense.TIERS} if rate else None
+        dlg = DeviceDialog(nv, devices.gpu_runtime_available(), st.value("device", "gpu"), self,
+                           dense=dense.available(), auto_tier=dense.auto_tier(nv),
+                           last_quality=st.value("dense_quality", "auto"), estimates=est)
         self._device_dialog = dlg  # dla testów
         if dlg.exec() != DeviceDialog.Accepted:
             return None
         dev = dlg.device()
         st.setValue("device", dev)
+        st.setValue("dense_quality", dlg.dense_quality())
+        self._dense_quality = dlg.dense_quality()
         devices.CURRENT["device"] = dev
         return dev
 
@@ -548,6 +557,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(msg, 10000)
 
     def _sfm_done(self, result: dict):
+        if result.get("stats", {}).get("dense_rate_s"):  # tempo karty → szacunek czasu następnym razem
+            QSettings("YourLittleStep", "YourLittleStep").setValue("dense_rate_s", result["stats"]["dense_rate_s"])
         self.project.apply_reconstruction(result)
         self.set_dirty()
         self._refresh_list()
@@ -562,7 +573,7 @@ class MainWindow(QMainWindow):
         rooms = f" · rzut: {st['rooms']} pomieszczeń, {st['area_m2']:.1f} m²".replace(".", ",") if st.get("rooms") else ""
         self._sfm_end(f"Pozycje: {st['registered']}/{st['total']} zdjęć w {st['duration_s']:.0f} s · "
                       f"spacer: {st.get('tour_links', 0)} przejść, {st.get('tour_duplicates', 0)} duplikatów pominiętych{rooms}"
-                      f" · {st.get('device', 'CPU')}" + (f" · gęste 3D: {st['dense_rooms']} pokoje" if st.get("dense_rooms") else ""))
+                      f" · {st.get('device', 'CPU')}" + (f" · gęste 3D: {st['dense_rooms']} pokoje ({st.get('dense_tier', '')})" if st.get("dense_rooms") else ""))
         if result["warnings"]:
             names = [self.project.scene(i).name for i in result["missing"]]
             extra = ("\n\nBez pozycji: " + ", ".join(names)) if names else ""

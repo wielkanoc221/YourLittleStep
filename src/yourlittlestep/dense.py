@@ -24,9 +24,39 @@ from yourlittlestep import devices
 from yourlittlestep.furniture import (DEPTH_H, DEPTH_W, camera_depth, equirect_dirs, face_dirs, sample_pano,
                                       write_mesh)
 
-FACE_N = 1024  # bok widoku (px), FOV 90°
+FACE_N = 1024  # bok widoku (px), FOV 90° — domyślny (próg „standard”)
 VIEWS = [(k * math.pi / 2, 0.0) for k in range(4)] + [(math.pi / 4 + k * math.pi / 2, -math.pi / 4) for k in range(4)]
 MAX_SRC = 8
+# Progi jakości: koszt patch match ~ widoki_ref × źródła × piksele × iteracje × okno².
+TIERS = {
+    "fast": {"label": "Szybka", "n": 768, "src": 5, "iters": 3, "radius": 4, "refs": 3, "ws": "dense_fast"},
+    "standard": {"label": "Standardowa", "n": 1024, "src": 8, "iters": 5, "radius": 5, "refs": 5, "ws": "dense"},
+    "high": {"label": "Wysoka", "n": 1536, "src": 10, "iters": 5, "radius": 5, "refs": None, "ws": "dense_high"},
+}
+
+
+def auto_tier(nv: dict | None = None) -> str:
+    """Próg wg karty: stare / ≤4 GB → szybka, do 10 GB → standardowa, mocniejsze → wysoka."""
+    nv = nv or devices.detect_nvidia()
+    mem, cap = nv.get("memory_mb", 0) or 0, nv.get("compute_cap") or 0
+    if mem and mem < 5000 or cap and cap < 7.0:
+        return "fast"
+    if mem and mem < 11000:
+        return "standard"
+    return "high" if mem else "standard"
+
+
+def estimate_minutes(tier: str, n_scenes: int, n_rooms: int, rate_s: float) -> int:
+    """Szacowany czas patch match (min) z tempa zmierzonego wcześniej na tej karcie."""
+    refs = n_scenes if TIERS[tier]["refs"] is None else min(n_scenes, max(n_rooms, 1) * TIERS[tier]["refs"])
+    return max(1, round(tier_cost(tier, refs * len(VIEWS)) * rate_s / 60))
+
+
+def tier_cost(tier: str, n_refs_views: int) -> float:
+    """Względny koszt (standard, 1 widok = 1)."""
+    t, b = TIERS[tier], TIERS["standard"]
+    return n_refs_views * (t["src"] / b["src"]) * (t["n"] / b["n"]) ** 2 * (t["iters"] / b["iters"]) * \
+        ((2 * t["radius"] + 1) / (2 * b["radius"] + 1)) ** 2
 DEPTH_RANGE = (0.15, 12.0)
 WALL_MARGIN, FLOOR_MARGIN, CEIL_MARGIN = 0.07, 0.04, 0.08  # to, co bliżej, należy do rzutu
 DENSE_VERSION = 1
@@ -76,10 +106,14 @@ def view_cams(poses: dict, ids: list[str]) -> list[dict]:
     return out
 
 
-def pick_sources(views: list[dict], room_of: dict, neighbours: dict) -> dict[str, list[str]]:
-    """Zdjęcia źródłowe dla każdego widoku: inne panoramy, baza 0.25–5 m, zbliżony kierunek, ten sam / sąsiedni pokój."""
+def pick_sources(views: list[dict], room_of: dict, neighbours: dict, max_src: int = MAX_SRC,
+                 refs: set | None = None) -> dict[str, list[str]]:
+    """Zdjęcia źródłowe dla widoków referencyjnych (domyślnie wszystkich): inne panoramy, baza 0.25–5 m,
+    zbliżony kierunek, ten sam / sąsiedni pokój. Źródłem może być każda panorama."""
     src = {}
     for v in views:
+        if refs is not None and v["sid"] not in refs:
+            continue
         ra = room_of.get(v["sid"])
         cand = []
         for w in views:
@@ -95,7 +129,7 @@ def pick_sources(views: list[dict], room_of: dict, neighbours: dict) -> dict[str
             # najlepiej: podobny kierunek i baza ~1–2 m (kąt triangulacji)
             cand.append((cosang - 0.25 * abs(math.log(b / 1.4)), w["name"]))
         cand.sort(reverse=True)
-        src[v["name"]] = [n for _, n in cand[:MAX_SRC]]
+        src[v["name"]] = [n for _, n in cand[:max_src]]
     return src
 
 
@@ -269,12 +303,16 @@ def _kill_with_parent(proc: subprocess.Popen) -> None:
 _JOBS: list = []
 
 
-def patch_match(exe: Path, ws: Path, n_views: int, report=None, log: Path | None = None) -> None:
+def patch_match(exe: Path, ws: Path, n_views: int, report=None, log: Path | None = None, tier: str = "standard") -> None:
+    """report(frac, opis) — opis z szacowanym czasem do końca (z tempa dotychczasowych widoków)."""
+    import time
+
+    t = TIERS[tier]
     args = [str(exe), "patch_match_stereo", "--workspace_path", str(ws), "--workspace_format", "COLMAP",
             "--PatchMatchStereo.geom_consistency", "true",
             "--PatchMatchStereo.depth_min", str(DEPTH_RANGE[0]), "--PatchMatchStereo.depth_max", str(DEPTH_RANGE[1]),
-            "--PatchMatchStereo.max_image_size", str(FACE_N), "--PatchMatchStereo.window_radius", "5",
-            "--PatchMatchStereo.num_iterations", "5", "--PatchMatchStereo.filter_min_ncc", "0.07",
+            "--PatchMatchStereo.max_image_size", str(t["n"]), "--PatchMatchStereo.window_radius", str(t["radius"]),
+            "--PatchMatchStereo.num_iterations", str(t["iters"]), "--PatchMatchStereo.filter_min_ncc", "0.07",
             "--PatchMatchStereo.cache_size", "8", "--PatchMatchStereo.gpu_index", "0"]
     kw = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
     proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
@@ -283,7 +321,8 @@ def patch_match(exe: Path, ws: Path, n_views: int, report=None, log: Path | None
     tail: list[str] = []
     errs: list[str] = []
     seen = 0
-    with open(log or os.devnull, "w", encoding="utf-8") as lf:
+    t0, first = time.time(), None
+    with open(log or os.devnull, "a", encoding="utf-8") as lf:
         for line in proc.stdout:
             lf.write(line)
             tail = (tail + [line.rstrip()])[-25:]
@@ -291,8 +330,17 @@ def patch_match(exe: Path, ws: Path, n_views: int, report=None, log: Path | None
                 errs.append(_strip_glog(line))
             m = re.search(r"Processing view (\d+) / (\d+)", line)
             if m and report:
-                seen += 1  # dwa przebiegi (fotometryczny + geometryczny)
-                report(min(seen / (2 * max(int(m.group(2)), 1)), 1.0))
+                seen += 1  # dwa przebiegi (fotometryczny + geometryczny); gotowe mapy z cache są pomijane szybko
+                total = 2 * max(int(m.group(2)), 1)
+                now = time.time()
+                first = first or now
+                eta = ""
+                if seen > 3 and now - first > 20:
+                    rate = (now - first) / (seen - 1)
+                    left = int(rate * (total - seen))
+                    eta = f" · zostało ok. {left // 3600} h {left % 3600 // 60:02d} min" if left >= 3600 else \
+                        f" · zostało ok. {max(left // 60, 1)} min"
+                report(min(seen / total, 1.0), f"widok {seen}/{total}{eta}")
     code = proc.wait()
     if code != 0:
         msg = " | ".join(dict.fromkeys(errs))[:400] or _strip_glog(next((t for t in reversed(tail) if t), ""))
@@ -322,7 +370,7 @@ def explain(msg: str, code: int) -> str:
 
 
 # ---------- fuzja i siatki ----------
-def fuse(ws: Path) -> tuple[np.ndarray, np.ndarray]:
+def fuse(ws: Path, n: int = FACE_N) -> tuple[np.ndarray, np.ndarray]:
     """Chmura punktów (N×3) i normalne (N×3) z map głębi geometric (pycolmap, CPU)."""
     import pycolmap
 
@@ -332,7 +380,7 @@ def fuse(ws: Path) -> tuple[np.ndarray, np.ndarray]:
     o.max_depth_error = 0.02
     o.max_normal_error = 15.0
     o.mask_path = str(ws / "masks")
-    o.max_image_size = FACE_N
+    o.max_image_size = n
     out = ws / "fused.ply"
     pycolmap.stereo_fusion(str(out), str(ws), "COLMAP", "option-all", "geometric", o, "PLY")
     return read_ply_points(out)
@@ -487,8 +535,21 @@ def points_depth(C: np.ndarray, R: np.ndarray, xyz: np.ndarray, base: np.ndarray
 
 
 # ---------- całość ----------
+def pick_refs(layout: dict, poses: dict, ids: list[str], per_room: int | None) -> set:
+    """Panoramy, dla których liczymy mapy głębi: do `per_room` na pokój o najlepszym pokryciu (reszta = tylko źródła)."""
+    if per_room is None:
+        return set(ids)
+    from yourlittlestep.furniture import pick_cams
+
+    ok = set(ids)
+    refs = set()
+    for r in layout["rooms"]:
+        refs |= set(pick_cams([s for s in r["scenes"] if s in ok], poses, per_room))
+    return refs or ok
+
+
 def build_dense(work: Path, poses: dict, layout: dict, duplicates: dict, furniture: dict | None, sources_of: dict,
-                nadir_cap_deg: float, report=None) -> dict:
+                nadir_cap_deg: float, report=None, tier: str | None = None) -> dict:
     """Gęste meble dla pokoi; zwraca słownik w formacie furniture (rooms/depth). Wyjątek = brak trybu gęstego."""
     exe = colmap_exe()
     if exe is None:
@@ -496,7 +557,10 @@ def build_dense(work: Path, poses: dict, layout: dict, duplicates: dict, furnitu
     from PIL import Image
 
     Image.MAX_IMAGE_PIXELS = None
-    ws = work / "dense"
+    tier = tier if tier in TIERS else auto_tier()
+    T = TIERS[tier]
+    n = T["n"]
+    ws = work / T["ws"]
     ws.mkdir(exist_ok=True)
     rooms = layout["rooms"]
     room_of = {s: r["id"] for r in rooms for s in r["scenes"]}
@@ -508,30 +572,48 @@ def build_dense(work: Path, poses: dict, layout: dict, duplicates: dict, furnitu
             neighbours.setdefault(b, set()).add(a)
     ids = [s for s in poses if s not in duplicates and s in sources_of]
     views = view_cams(poses, ids)
-    src = pick_sources(views, room_of, neighbours)
+    refs = pick_refs(layout, poses, ids, T["refs"])
+    src = pick_sources(views, room_of, neighbours, T["src"], refs)
 
     def loader(sid):
         def f():
             im = Image.open(sources_of[sid])
-            im.draft("RGB", (4 * FACE_N, 2 * FACE_N))
+            im.draft("RGB", (4 * n, 2 * n))
             im = im.convert("RGB")
-            if im.width > 4 * FACE_N:
-                im = im.resize((4 * FACE_N, 2 * FACE_N), Image.Resampling.LANCZOS)
+            if im.width > 4 * n:
+                im = im.resize((4 * n, 2 * n), Image.Resampling.LANCZOS)
             return np.asarray(im)
         return f
 
-    rep = report or (lambda f: None)
-    write_workspace(ws, views, src, {s: loader(s) for s in ids}, nadir_cap_deg, layout=layout)
-    rep(0.08)
-    patch_match(exe, ws, len(views), lambda f: rep(0.08 + 0.72 * f), ws / "patch_match.log")
-    xyz, nrm = fuse(ws)
-    rep(0.86)
-    return assemble(work, xyz, nrm, poses, layout, furniture, lambda f: rep(0.86 + 0.14 * f))
+    def rep(f, msg=""):
+        if report:
+            report(f, msg)
+
+    lab = f"{T['label']}: {len(refs)}/{len(ids)} zdjęć"
+    rep(0.0, f"{lab} · przygotowanie widoków")
+    write_workspace(ws, views, src, {s: loader(s) for s in ids}, nadir_cap_deg, n=n, layout=layout)
+    rep(0.08, lab)
+    cached = len(list((ws / "stereo" / "depth_maps").glob("*.geometric.bin")))
+    import time as _t
+
+    t_pm = _t.time()
+    patch_match(exe, ws, len(src), lambda f, m="": rep(0.08 + 0.72 * f, f"{lab} · {m}"), ws / "patch_match.log", tier)
+    t_pm = _t.time() - t_pm
+    rep(0.80, f"{lab} · fuzja chmury punktów")
+    xyz, nrm = fuse(ws, n)
+    rep(0.86, f"{lab} · siatki mebli")
+    F = assemble(work, xyz, nrm, poses, layout, furniture, lambda f: rep(0.86 + 0.14 * f, f"{lab} · siatki mebli"), ws)
+    F["dense_tier"] = tier
+    F["dense_refs"] = len(refs)
+    if cached == 0 and t_pm > 30:  # tempo karty: sekundy na jednostkę kosztu (do szacowania czasu w oknie wyboru)
+        F["dense_rate_s"] = round(t_pm / max(tier_cost(tier, len(src)), 1e-6), 2)
+    return F
 
 
-def assemble(work: Path, xyz, nrm, poses, layout, furniture, report=None) -> dict:
+def assemble(work: Path, xyz, nrm, poses, layout, furniture, report=None, ws: Path | None = None) -> dict:
     """Chmura → siatki per pokój + mapy głębi; zastępuje siatki trybu uniwersalnego tam, gdzie się udało."""
-    ws = work / "dense"
+    ws = ws or work / "dense"
+    ws.mkdir(parents=True, exist_ok=True)
     out_dir = work / "furniture"
     out_dir.mkdir(exist_ok=True)
     walls = np.array([w[:4] for w in layout["walls"]], float)

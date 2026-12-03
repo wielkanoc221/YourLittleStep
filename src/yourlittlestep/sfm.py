@@ -34,6 +34,7 @@ class SfmParams:
     nadir_cap_deg: float = 12.0
     camera_height_m: float = 1.60  # skala (nie wchodzi do sygnatury cache)
     device: str = "cpu"  # "cpu" | "gpu" — tylko szybkość, nie wynik (nie wchodzi do sygnatury)
+    dense_quality: str = "auto"  # "auto" | "fast" | "standard" | "high" (tryb GPU)
 
     def signature_part(self) -> str:
         return f"v{PIPELINE_VERSION}|{self.max_size}|{self.max_features}|{self.peak_threshold}|{self.nadir_cap_deg}"
@@ -601,12 +602,17 @@ def _dense_step(work, poses, layout, duplicates, furniture, paths, params, progr
     _emit(progress, "dense", 0.0)
     try:
         F = dense.build_dense(work, poses, layout, duplicates, furniture, paths, params.nadir_cap_deg,
-                              lambda f: _emit(progress, "dense", f, f"Gęste 3D (GPU) · {f * 100:.0f}%"))
+                              lambda f, m="": _emit(progress, "dense", f, f"Gęste 3D (GPU) · {m}" if m else "Gęste 3D (GPU)"),
+                              tier=params.dense_quality)
     except Exception as e:  # noqa: BLE001
         warnings.append(f"Gęste 3D (GPU) nie powiodło się — użyto trybu uniwersalnego.\nPrzyczyna: {str(e)[:700]}")
         stats["dense"] = f"błąd: {str(e)[:700]}"
         return furniture
     stats["dense"] = "ok"
+    stats["dense_tier"] = F.get("dense_tier")
+    stats["dense_refs"] = F.get("dense_refs")
+    if F.get("dense_rate_s"):
+        stats["dense_rate_s"] = F["dense_rate_s"]
     stats["dense_points"] = F.get("dense_points", 0)
     stats["dense_rooms"] = sum(1 for r in F["rooms"].values() if r.get("mode") == "dense")
     return F
@@ -805,11 +811,12 @@ def cli(argv=None) -> int:
     ap.add_argument("--work", type=Path)
     ap.add_argument("--spawn", action="store_true", help="licz w procesie potomnym (jak GUI)")
     ap.add_argument("--device", choices=["cpu", "gpu"], default="cpu")
+    ap.add_argument("--dense-quality", choices=["auto", "fast", "standard", "high"], default="auto")
     a = ap.parse_args(argv)
     files = sorted(f for f in a.folder.iterdir() if f.suffix.lower() in (".jpg", ".jpeg"))
     scenes = [(f.stem, str(f)) for f in files]
     work = a.work or a.out.with_suffix(".work")
-    params = SfmParams(camera_height_m=a.height, device=a.device)
+    params = SfmParams(camera_height_m=a.height, device=a.device, dense_quality=a.dense_quality)
     if a.spawn:
         import multiprocessing as mp
         from dataclasses import asdict

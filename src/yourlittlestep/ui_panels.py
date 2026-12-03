@@ -436,10 +436,13 @@ class EquipmentDialog(QDialog):
 class DeviceDialog(QDialog):
     """Wybór urządzenia przed przetwarzaniem: karta NVIDIA (wyszarzona, gdy brak) albo procesor."""
 
-    def __init__(self, nvidia: dict, gpu_runtime: bool, last: str = "gpu", parent=None, dense=(False, "")):
+    def __init__(self, nvidia: dict, gpu_runtime: bool, last: str = "gpu", parent=None, dense=(False, ""),
+                 auto_tier: str = "standard", last_quality: str = "auto", estimates: dict | None = None):
         super().__init__(parent)
         self.setWindowTitle("Przetwarzanie — urządzenie")
-        from PySide6.QtWidgets import QButtonGroup, QLabel, QRadioButton, QVBoxLayout
+        from PySide6.QtWidgets import QButtonGroup, QComboBox, QLabel, QRadioButton, QVBoxLayout
+
+        from yourlittlestep.dense import TIERS
 
         v = QVBoxLayout(self)
         ok_gpu = bool(nvidia.get("available")) and (gpu_runtime or dense[0])
@@ -454,18 +457,44 @@ class DeviceDialog(QDialog):
         grp.addButton(self.cpu)
         (self.gpu if ok_gpu and last == "gpu" else self.cpu).setChecked(True)
         v.addWidget(self.gpu)
+        self.quality = QComboBox()
+        est = estimates or {}
+
+        def lab(k):
+            m = est.get(k)
+            return TIERS[k]["label"] + (f" — ok. {m // 60} h {m % 60:02d} min" if m and m >= 60 else f" — ok. {m} min" if m else "")
+
+        self.quality.addItem(f"Automatycznie ({lab(auto_tier)})", "auto")
+        for k in TIERS:
+            self.quality.addItem(lab(k), k)
+        i = self.quality.findData(last_quality)
+        self.quality.setCurrentIndex(max(i, 0))
         if not ok_gpu:
             why = QLabel(nvidia.get("reason") or "Brak obsługi GPU (DirectML) w tej instalacji.")
             why.setStyleSheet("color: gray; margin-left: 22px;")
             v.addWidget(why)
-        v.addWidget(self.cpu)
-        if ok_gpu:
+        else:
             txt = ("Gęste 3D: meble i przedmioty odtworzone przestrzennie ze zdjęć (CUDA). Dłużej, znacznie lepszy dollhouse."
                    if dense[0] else f"Gęste 3D niedostępne ({dense[1]}) — GPU tylko przyspieszy sieci neuronowe.")
             info = QLabel(txt)
             info.setWordWrap(True)
             info.setStyleSheet("margin-left: 22px;")
             v.addWidget(info)
+            if dense[0]:
+                from PySide6.QtWidgets import QHBoxLayout
+
+                row = QHBoxLayout()
+                row.setContentsMargins(22, 0, 0, 0)
+                row.addWidget(QLabel("Jakość gęstego 3D:"))
+                row.addWidget(self.quality, 1)
+                v.addLayout(row)
+                if not est:
+                    hint = QLabel("Czas zależy od karty — po pierwszym przetworzeniu pokażę szacunek.")
+                    hint.setStyleSheet("color: gray; margin-left: 22px;")
+                    v.addWidget(hint)
+        self.quality.setEnabled(ok_gpu and dense[0])
+        self.gpu.toggled.connect(lambda on: self.quality.setEnabled(on and dense[0]))
+        v.addWidget(self.cpu)
         note = QLabel("Procesor: tryb uniwersalny (meble jako bryły z map głębi). Działa na każdym komputerze.")
         note.setWordWrap(True)
         note.setStyleSheet("color: gray;")
@@ -475,6 +504,9 @@ class DeviceDialog(QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+
+    def dense_quality(self) -> str:
+        return self.quality.currentData() or "auto"
 
     def device(self) -> str:
         return "gpu" if self.gpu.isChecked() and self.gpu.isEnabled() else "cpu"

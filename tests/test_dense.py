@@ -109,3 +109,13 @@ def test_fusion_and_room_mesh(scene):
     assert np.all(V.min(0) > lo - [0.08, 0.08, 0.0]) and np.all(V.max(0) < hi + [0.08, 0.08, 0.08])
     assert 0.3 < r["area_m2"] < 0.7 and 0.65 < r["max_h"] < 0.85
     assert set(F["depth"]) and all(open(p, "rb").read() for p in F["depth"].values())
+
+
+def test_refs_subset_and_sources(scene):
+    work, poses, views, src = scene
+    refs = D.pick_refs({"rooms": [ROOM]}, poses, list(poses), 2)
+    assert len(refs) == 2
+    s2 = D.pick_sources(views, {k: "r1" for k in poses}, {}, 3, refs)
+    assert set(n.rsplit("_", 1)[0] for n in s2) == refs  # tylko widoki referencyjne
+    assert all(len(x) <= 3 for x in s2.values())
+    assert any(n.rsplit("_", 1)[0] not in refs for x in s2.values() for n in x)  # źródłem może być każda panorama

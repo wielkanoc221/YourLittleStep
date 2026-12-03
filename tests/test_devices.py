@@ -72,3 +72,25 @@ def test_colmap_error_messages():
     assert "architektura" in dense.explain(dense._strip_glog(line), 1)
     assert "pamięci" in dense.explain("CUDA error: out of memory", 1)
     assert dense._ERR.search(line) and not dense._ERR.search("I20261202 21:58:35.59 1904 patch_match_options.cc:65] filter: 1")
+
+
+def test_dense_tiers():
+    from yourlittlestep import dense
+
+    assert dense.auto_tier({"memory_mb": 4096, "compute_cap": 5.0}) == "fast"  # Quadro M1200
+    assert dense.auto_tier({"memory_mb": 8192, "compute_cap": 8.6}) == "standard"  # RTX 3070
+    assert dense.auto_tier({"memory_mb": 24564, "compute_cap": 8.9}) == "high"  # RTX 4090
+    assert dense.tier_cost("fast", 100) < 0.2 * dense.tier_cost("standard", 100)
+    # szacunek: 24 zdjęcia, 4 pokoje; szybka ≥ 8× krótsza niż standard bez ograniczenia widoków
+    full = dense.tier_cost("standard", 24 * len(dense.VIEWS))
+    assert dense.estimate_minutes("fast", 24, 4, 60.0) * 8 <= full
+
+
+def test_quality_combo(qapp):
+    nv = {"available": True, "name": "Quadro M1200", "memory_mb": 4096, "compute_cap": 5.0}
+    d = DeviceDialog(nv, gpu_runtime=True, dense=(True, ""), auto_tier="fast", last_quality="high",
+                     estimates={"fast": 55, "standard": 400, "high": 900})
+    assert d.dense_quality() == "high" and "Szybka — ok. 55 min" in d.quality.itemText(0)
+    assert "6 h 40 min" in d.quality.itemText(2)
+    d.cpu.setChecked(True)
+    assert not d.quality.isEnabled()

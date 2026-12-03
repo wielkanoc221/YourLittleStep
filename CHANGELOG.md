@@ -4,6 +4,16 @@ Format: `MAJOR.MINOR.PATCH`. Nowy krok planu → MINOR, poprawka → PATCH. Każ
 numer buildu z CI i skrót commita (np. `0.8.0 (build 142, a1b2c3d)`), widoczne w *Pomoc → O programie*.
 Wersje do 0.7.1 nadane wstecz (tagi w git wskazują odpowiednie commity).
 
+## 0.13.0 — 2026-12-03
+- Gęste 3D: **progi jakości** w oknie *Przetwórz* — Automatycznie / Szybka / Standardowa / Wysoka.
+  Automatycznie wg karty: ≤4 GB lub starsza architektura → Szybka, do 10 GB → Standardowa, więcej → Wysoka.
+  - Szybka: widoki 768 px, 5 źródeł, 3 iteracje, mapy głębi dla 3 najlepszych zdjęć na pokój
+    (pozostałe zdjęcia służą jako źródła) — ok. 12× szybciej niż 0.12 (Release 1 na Quadro M1200: ~1 h zamiast ~11 h).
+  - Standardowa: jak 0.12 (1024 px, 8 źródeł), ale 5 zdjęć referencyjnych na pokój; wyniki 0.12 są ponownie używane.
+  - Wysoka: 1536 px, 10 źródeł, wszystkie zdjęcia — dla mocnych kart.
+- Pasek postępu gęstego 3D: numer widoku i **szacowany czas do końca**; po pierwszym przebiegu program zapamiętuje
+  tempo karty i pokazuje przewidywany czas przy każdym progu.
+
 ## 0.12.1 — 2026-12-02
 - Gęste 3D: COLMAP 4.0.4 (CUDA 12.9) zamiast 4.2.1 (CUDA 13). CUDA 13 nie obsługuje starszych kart
   (Maxwell/Pascal/Volta, np. Quadro M1200, GTX 9xx/10xx) — 4.0.4 ma kernele od compute 5.0 do 12.0.
