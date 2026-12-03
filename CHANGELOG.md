@@ -4,6 +4,13 @@ Format: `MAJOR.MINOR.PATCH`. Nowy krok planu → MINOR, poprawka → PATCH. Każ
 numer buildu z CI i skrót commita (np. `0.8.0 (build 142, a1b2c3d)`), widoczne w *Pomoc → O programie*.
 Wersje do 0.7.1 nadane wstecz (tagi w git wskazują odpowiednie commity).
 
+## 0.14.2 — 2026-12-03
+- Gęste 3D, próg *Szybka* (i *Standardowa*): naprawiona awaria COLMAP (kod 3221225477 / 0xC0000005).
+  Źródłami mapy głębi są teraz tylko zdjęcia, dla których też liczymy mapę (wymaga tego przebieg geometryczny);
+  w progu *Szybka* 4 zdjęcia referencyjne na pokój zamiast 3.
+- Test rozdzielczości: tylko przebieg fotometryczny (z filtrowaniem) — wcześniej wywracał się z tego samego powodu.
+- Czytelny komunikat dla awarii COLMAP z naruszeniem pamięci.
+
 ## 0.14.1 — 2026-12-03
 - Testy: dłuższy limit pierwszego załadowania viewera (zimny start QWebEngine na runnerze Windows bywał > 20 s).
 

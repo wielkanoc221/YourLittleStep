@@ -29,7 +29,7 @@ VIEWS = [(k * math.pi / 2, 0.0) for k in range(4)] + [(math.pi / 4 + k * math.pi
 MAX_SRC = 8
 # Progi jakości: koszt patch match ~ widoki_ref × źródła × piksele × iteracje × okno².
 TIERS = {
-    "fast": {"label": "Szybka", "n": 768, "src": 5, "iters": 3, "radius": 4, "refs": 3, "ws": "dense_fast"},
+    "fast": {"label": "Szybka", "n": 768, "src": 5, "iters": 3, "radius": 4, "refs": 4, "ws": "dense_fast"},
     "standard": {"label": "Standardowa", "n": 1024, "src": 8, "iters": 5, "radius": 5, "refs": 5, "ws": "dense"},
     "high": {"label": "Wysoka", "n": 1536, "src": 10, "iters": 5, "radius": 5, "refs": None, "ws": "dense_high"},
 }
@@ -107,9 +107,13 @@ def view_cams(poses: dict, ids: list[str]) -> list[dict]:
 
 
 def pick_sources(views: list[dict], room_of: dict, neighbours: dict, max_src: int = MAX_SRC,
-                 refs: set | None = None) -> dict[str, list[str]]:
+                 refs: set | None = None, src_any: bool = False) -> dict[str, list[str]]:
     """Zdjęcia źródłowe dla widoków referencyjnych (domyślnie wszystkich): inne panoramy, baza 0.25–5 m,
-    zbliżony kierunek, ten sam / sąsiedni pokój. Źródłem może być każda panorama."""
+    zbliżony kierunek, ten sam / sąsiedni pokój.
+
+    Źródła tylko spośród referencyjnych (domyślnie): przebieg geometryczny COLMAP czyta mapy głębi
+    źródeł — źródło bez własnej mapy kończy się awarią (0xC0000005). `src_any` = dowolna panorama
+    (tylko przebieg fotometryczny, np. test rozdzielczości)."""
     src = {}
     for v in views:
         if refs is not None and v["sid"] not in refs:
@@ -117,7 +121,7 @@ def pick_sources(views: list[dict], room_of: dict, neighbours: dict, max_src: in
         ra = room_of.get(v["sid"])
         cand = []
         for w in views:
-            if w["sid"] == v["sid"]:
+            if w["sid"] == v["sid"] or (refs is not None and not src_any and w["sid"] not in refs):
                 continue
             rb = room_of.get(w["sid"])
             if ra is not None and rb is not None and rb != ra and rb not in neighbours.get(ra, ()):
@@ -130,6 +134,13 @@ def pick_sources(views: list[dict], room_of: dict, neighbours: dict, max_src: in
             cand.append((cosang - 0.25 * abs(math.log(b / 1.4)), w["name"]))
         cand.sort(reverse=True)
         src[v["name"]] = [n for _, n in cand[:max_src]]
+    if not src_any:  # widok bez źródeł nie dostaje mapy → nie może być źródłem (do skutku)
+        while True:
+            dead = {k for k, x in src.items() if not x}
+            pruned = {k: [n for n in x if n not in dead] for k, x in src.items()}
+            if pruned == src:
+                break
+            src = pruned
     return src
 
 
@@ -304,13 +315,14 @@ _JOBS: list = []
 
 
 def patch_match(exe: Path, ws: Path, n_views: int, report=None, log: Path | None = None, tier: str = "standard",
-                size: int | None = None) -> None:
+                size: int | None = None, geom: bool = True) -> None:
     """report(frac, opis) — opis z szacowanym czasem do końca (z tempa dotychczasowych widoków)."""
     import time
 
     t = TIERS[tier]
     args = [str(exe), "patch_match_stereo", "--workspace_path", str(ws), "--workspace_format", "COLMAP",
-            "--PatchMatchStereo.geom_consistency", "true",
+            "--PatchMatchStereo.geom_consistency", "true" if geom else "false",
+            "--PatchMatchStereo.filter", "true",
             "--PatchMatchStereo.depth_min", str(DEPTH_RANGE[0]), "--PatchMatchStereo.depth_max", str(DEPTH_RANGE[1]),
             "--PatchMatchStereo.max_image_size", str(size or t["n"]), "--PatchMatchStereo.window_radius", str(t["radius"]),
             "--PatchMatchStereo.num_iterations", str(t["iters"]), "--PatchMatchStereo.filter_min_ncc", "0.07",
@@ -332,7 +344,7 @@ def patch_match(exe: Path, ws: Path, n_views: int, report=None, log: Path | None
             m = re.search(r"Processing view (\d+) / (\d+)", line)
             if m and report:
                 seen += 1  # dwa przebiegi (fotometryczny + geometryczny); gotowe mapy z cache są pomijane szybko
-                total = 2 * max(int(m.group(2)), 1)
+                total = (2 if geom else 1) * max(int(m.group(2)), 1)
                 now = time.time()
                 first = first or now
                 eta = ""
@@ -367,6 +379,8 @@ def explain(msg: str, code: int) -> str:
         return "Sterownik NVIDIA za stary — zaktualizuj sterownik"
     if code in (-1073741515, 3221225781):  # 0xC0000135: brak DLL
         return "Brak biblioteki DLL modułu COLMAP"
+    if code in (-1073741819, 3221225477):  # 0xC0000005
+        return "COLMAP przerwał pracę (naruszenie pamięci) — zgłoś log"
     return msg or "COLMAP CUDA zakończył się błędem"
 
 
@@ -720,18 +734,18 @@ def resolution_test(work: Path, poses: dict, layout: dict, duplicates: dict, pat
     done = 0
     for n in sizes:
         ws = work / f"dense_test_{n}"
-        src = pick_sources(views, room_of, {}, 6, {ref})
+        src = pick_sources(views, room_of, {}, 6, {ref}, src_any=True)
         src = {k: v for k, v in src.items() if k in {x["name"] for x in refs_v}}
         rep(done / total, f"{n} px · przygotowanie")
         write_workspace(ws, views, src, {s: (lambda s=s: cv2_resize(big[s], 4 * n)) for s in use}, nadir_cap_deg, n=n,
                         layout=layout)
         t0 = time.time()
         patch_match(exe, ws, len(src), lambda f, m="": rep((done + f * n * n) / total, f"{n} px · {m}"),
-                    ws / "patch_match.log", "standard", size=n)
+                    ws / "patch_match.log", "standard", size=n, geom=False)
         dt = time.time() - t0
         cov = []
         for v in refs_v:
-            f = ws / "stereo" / "depth_maps" / f"{v['name']}.geometric.bin"
+            f = ws / "stereo" / "depth_maps" / f"{v['name']}.photometric.bin"
             if f.exists():
                 cov.append(coverage(read_map(f)[..., 0], v, n, room))
         out["sizes"][str(n)] = {"seconds": round(dt), "all": round(float(np.mean([c["all"] for c in cov])), 4) if cov else 0,

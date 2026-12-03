@@ -118,7 +118,21 @@ def test_refs_subset_and_sources(scene):
     s2 = D.pick_sources(views, {k: "r1" for k in poses}, {}, 3, refs)
     assert set(n.rsplit("_", 1)[0] for n in s2) == refs  # tylko widoki referencyjne
     assert all(len(x) <= 3 for x in s2.values())
-    assert any(n.rsplit("_", 1)[0] not in refs for x in s2.values() for n in x)  # źródłem może być każda panorama
+    # przebieg geometryczny czyta mapy źródeł → źródła tylko spośród widoków z własnymi mapami
+    assert all(n.rsplit("_", 1)[0] in refs for x in s2.values() for n in x)
+    assert all(s2.get(n) for x in s2.values() for n in x)  # każde źródło ma własną mapę (jest w patch-match.cfg)
+    assert D.explain("", 3221225477).startswith("COLMAP przerwał")
+    s3 = D.pick_sources(views, {k: "r1" for k in poses}, {}, 3, refs, src_any=True)
+    assert any(n.rsplit("_", 1)[0] not in refs for x in s3.values() for n in x)  # tylko fotometrycznie
+
+
+def test_sources_without_own_sources_are_pruned():
+    """Widok bez źródeł nie trafia do patch-match.cfg → nie może być źródłem innego (awaria 0xC0000005)."""
+    poses = {"a": (0, 0), "b": (1.4, 0), "c": (9, 0)}  # c za daleko od wszystkich
+    poses = {k: {"position": [x, y, 1.3], "rotation": np.eye(3).tolist()} for k, (x, y) in poses.items()}
+    views = D.view_cams(poses, list(poses))
+    s = D.pick_sources(views, {}, {}, 4)
+    assert not any(s[f"c_{k}.jpg"] for k in range(8)) and all(s.get(n) for x in s.values() for n in x)
 
 
 def test_resolution_test_flow(tmp_path, monkeypatch):
@@ -133,7 +147,8 @@ def test_resolution_test_flow(tmp_path, monkeypatch):
         paths[k], poses[k] = str(p), {"position": [x, y, 1.3], "rotation": np.eye(3).tolist()}
     monkeypatch.setattr(D, "colmap_exe", lambda: tmp_path / "colmap.exe")
 
-    def fake_pm(exe, ws, n_views, report=None, log=None, tier="standard", size=None):
+    def fake_pm(exe, ws, n_views, report=None, log=None, tier="standard", size=None, geom=True):
+        assert not geom  # źródła bez własnych map → tylko przebieg fotometryczny (inaczej COLMAP 0xC0000005)
         rec = (ws / "stereo" / "patch-match.cfg").read_text().split("\n")[0::2][:-1] or []
         n = size
         g = np.arange(n) + 0.5 - n / 2
@@ -144,7 +159,7 @@ def test_resolution_test_flow(tmp_path, monkeypatch):
             vw = vs[name]
             t, _ = cast(vw["C"], c @ vw["R"])
             t[rng.random(len(t)) > (0.1 if n == 64 else 0.3)] = 0  # wyższa rozdzielczość → większe pokrycie
-            D.write_map(ws / "stereo" / "depth_maps" / f"{name}.geometric.bin", t.reshape(n, n))
+            D.write_map(ws / "stereo" / "depth_maps" / f"{name}.photometric.bin", t.reshape(n, n))
             if report:
                 report(1.0, "ok")
 
