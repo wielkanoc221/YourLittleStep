@@ -53,7 +53,7 @@ def test_viewer_pick_hits_real_wall_and_measure_flow(qapp, tmp_path):
     view.set_tour(_room_tour())
     view.set_scene_url("A", make_test_pano(tmp_path / "a.jpg"))
     view.show_scene("A")
-    assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded")
+    assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded", timeout_s=60)
     js(view, "window.ylsViewer.setView(0, 0, 90)")
     # środek ekranu: kamera w (2,1) patrzy na +Y → ściana y = 3, na wysokości oczu
     p = js(view, "window.ylsViewer.pickAt(320, 200)")

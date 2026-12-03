@@ -66,7 +66,7 @@ def test_viewer_hotspot_transition_keeps_world_direction(qapp, tmp_path):
     view.set_scene_url("A", a)
     view.set_scene_url("B", b)
     view.show_scene("A")
-    assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded")
+    assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded", timeout_s=60)
     assert events == ["A"]
     js(view, "window.ylsViewer.setView(30, -35, 75)")
     hs = js(view, "window.ylsViewer.hotspots()")
@@ -103,7 +103,7 @@ def test_hotspots_all_visible_scenes_blocked_by_walls(qapp, tmp_path):
     view.set_tour(tour)
     view.set_scene_url("A", a)
     view.show_scene("A")
-    assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded")
+    assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded", timeout_s=60)
     hs = js(view, "window.ylsViewer.hotspots()")
     assert sorted(h["to"] for h in hs) == ["B", "D"], hs  # C za ścianą, E ukryty (duplikat)
 
@@ -132,7 +132,7 @@ def test_dollhouse_mode_roundtrip(qapp, tmp_path):
     view.set_scene_url("A", a)
     view.set_scene_url("B", a)
     view.show_scene("A")
-    assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded")
+    assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded", timeout_s=60)
     view.set_mode("dollhouse")
     assert pump_until(lambda: modes == ["dollhouse"], 10), modes
     assert sorted(need) == ["A", "B"]
@@ -160,7 +160,7 @@ def test_walk_to_nearest_visible_point(qapp, tmp_path):
     for k in "ABCD":
         view.set_scene_url(k, a)
     view.show_scene("A")
-    assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded")
+    assert pump_until(lambda: (js(view, "window.ylsViewer.state") or {}).get("status") == "loaded", timeout_s=60)
     assert js(view, "(window.ylsViewer.walkTo(0.1, -0.1), 1)") == 1
     pump_until(lambda: False, 0.5)
     assert events == ["A"]  # najbliżej własnych stóp → zostajemy

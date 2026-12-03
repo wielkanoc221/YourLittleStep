@@ -4,6 +4,9 @@ Format: `MAJOR.MINOR.PATCH`. Nowy krok planu → MINOR, poprawka → PATCH. Każ
 numer buildu z CI i skrót commita (np. `0.8.0 (build 142, a1b2c3d)`), widoczne w *Pomoc → O programie*.
 Wersje do 0.7.1 nadane wstecz (tagi w git wskazują odpowiednie commity).
 
+## 0.14.1 — 2026-12-03
+- Testy: dłuższy limit pierwszego załadowania viewera (zimny start QWebEngine na runnerze Windows bywał > 20 s).
+
 ## 0.14.0 — 2026-12-03
 - Meble w trybie uniwersalnym (CPU): **czyste bryły wzdłuż ścian** zamiast „falbanek” z mapy wysokości —
   prostopadłościany (lub wielokąty o kątach prostych), wysokość odporna na szum, dwa poziomy tam, gdzie mebel
