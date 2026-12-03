@@ -303,7 +303,8 @@ def _kill_with_parent(proc: subprocess.Popen) -> None:
 _JOBS: list = []
 
 
-def patch_match(exe: Path, ws: Path, n_views: int, report=None, log: Path | None = None, tier: str = "standard") -> None:
+def patch_match(exe: Path, ws: Path, n_views: int, report=None, log: Path | None = None, tier: str = "standard",
+                size: int | None = None) -> None:
     """report(frac, opis) — opis z szacowanym czasem do końca (z tempa dotychczasowych widoków)."""
     import time
 
@@ -311,7 +312,7 @@ def patch_match(exe: Path, ws: Path, n_views: int, report=None, log: Path | None
     args = [str(exe), "patch_match_stereo", "--workspace_path", str(ws), "--workspace_format", "COLMAP",
             "--PatchMatchStereo.geom_consistency", "true",
             "--PatchMatchStereo.depth_min", str(DEPTH_RANGE[0]), "--PatchMatchStereo.depth_max", str(DEPTH_RANGE[1]),
-            "--PatchMatchStereo.max_image_size", str(t["n"]), "--PatchMatchStereo.window_radius", str(t["radius"]),
+            "--PatchMatchStereo.max_image_size", str(size or t["n"]), "--PatchMatchStereo.window_radius", str(t["radius"]),
             "--PatchMatchStereo.num_iterations", str(t["iters"]), "--PatchMatchStereo.filter_min_ncc", "0.07",
             "--PatchMatchStereo.cache_size", "8", "--PatchMatchStereo.gpu_index", "0"]
     kw = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
@@ -663,3 +664,86 @@ def _footprint_area(V: np.ndarray, cell: float = 0.05) -> float:
 __all__ = ["available", "build_dense", "assemble", "colmap_exe", "write_map", "read_map", "view_cams",
            "write_workspace", "pick_sources", "fuse", "VIEWS", "FACE_N", "DENSE_VERSION", "equirect_dirs",
            "struct"]
+
+
+# ---------- test rozdzielczości (diagnostyka: czy wyższa rozdzielczość daje więcej punktów na meblach) ----------
+TEST_VIEWS = (4, 5, 6, 7)  # widoki w dół: tam stoją meble
+TEST_SIZES = (1024, 2048)
+
+
+def coverage(z: np.ndarray, v: dict, n: int, room: dict) -> dict:
+    """Odsetek pikseli z głębią: wszystkie i „na meblach” (punkt we wnętrzu, z dala od ścian/podłogi/sufitu)."""
+    ok = np.isfinite(z) & (z > 0)
+    g = (np.arange(n) + 0.5 - n / 2) / (n / 2)
+    u, w = np.meshgrid(g, g)
+    c = np.stack([u, w, np.ones_like(u)], -1)[ok]
+    P = v["C"] + (c * z[ok][:, None]) @ v["R"]
+    furn = interior_points(P, None, room)
+    return {"all": round(float(ok.mean()), 4), "furniture": round(float(furn.sum()) / ok.size, 4)}
+
+
+def resolution_test(work: Path, poses: dict, layout: dict, duplicates: dict, paths: dict, nadir_cap_deg: float,
+                    report=None, sizes=TEST_SIZES) -> dict:
+    """Jeden pokój, 1 zdjęcie referencyjne (4 widoki w dół), do 5 zdjęć źródłowych; patch match w każdej
+    rozdzielczości z `sizes`. Wynik: pokrycie (ogółem / na meblach) i czas na rozdzielczość."""
+    import time
+
+    from PIL import Image
+
+    from yourlittlestep.furniture import pick_cams
+
+    exe = colmap_exe()
+    if exe is None:
+        raise RuntimeError("brak COLMAP CUDA")
+    Image.MAX_IMAGE_PIXELS = None
+    ok_ids = [s for s in poses if s not in duplicates and s in paths]
+    rooms = [r for r in layout["rooms"] if len([s for s in r["scenes"] if s in ok_ids]) >= 3]
+    if not rooms:
+        raise RuntimeError("brak pomieszczenia z co najmniej 3 zdjęciami")
+    room = max(rooms, key=lambda r: (len([s for s in r["scenes"] if s in ok_ids]), r.get("area_m2", 0)))
+    ids = [s for s in room["scenes"] if s in ok_ids]
+    ref = pick_cams(ids, poses, 1)[0]
+    srcs = pick_cams([s for s in ids if s != ref], poses, 5)
+    use = [ref] + srcs
+    views = view_cams(poses, use)
+    room_of = {s: room["id"] for s in use}
+    refs_v = [v for v in views if v["sid"] == ref and v["k"] in TEST_VIEWS]
+    out = {"room": room["id"], "ref": ref, "sources": srcs, "views": [v["name"] for v in refs_v], "sizes": {}}
+    rep = report or (lambda f, m="": None)
+    big = {}
+    for s in use:
+        im = Image.open(paths[s])
+        im = im.convert("RGB")
+        w = max(sizes) * 4
+        big[s] = np.asarray(im.resize((w, w // 2), Image.Resampling.LANCZOS) if im.width > w else im)
+    total = sum(n * n for n in sizes)
+    done = 0
+    for n in sizes:
+        ws = work / f"dense_test_{n}"
+        src = pick_sources(views, room_of, {}, 6, {ref})
+        src = {k: v for k, v in src.items() if k in {x["name"] for x in refs_v}}
+        rep(done / total, f"{n} px · przygotowanie")
+        write_workspace(ws, views, src, {s: (lambda s=s: cv2_resize(big[s], 4 * n)) for s in use}, nadir_cap_deg, n=n,
+                        layout=layout)
+        t0 = time.time()
+        patch_match(exe, ws, len(src), lambda f, m="": rep((done + f * n * n) / total, f"{n} px · {m}"),
+                    ws / "patch_match.log", "standard", size=n)
+        dt = time.time() - t0
+        cov = []
+        for v in refs_v:
+            f = ws / "stereo" / "depth_maps" / f"{v['name']}.geometric.bin"
+            if f.exists():
+                cov.append(coverage(read_map(f)[..., 0], v, n, room))
+        out["sizes"][str(n)] = {"seconds": round(dt), "all": round(float(np.mean([c["all"] for c in cov])), 4) if cov else 0,
+                                "furniture": round(float(np.mean([c["furniture"] for c in cov])), 4) if cov else 0}
+        done += n * n
+    import json
+
+    (work / "dense_test.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
+    return out
+
+
+def cv2_resize(img: np.ndarray, w: int) -> np.ndarray:
+    import cv2
+
+    return img if img.shape[1] == w else cv2.resize(img, (w, w // 2), interpolation=cv2.INTER_AREA)

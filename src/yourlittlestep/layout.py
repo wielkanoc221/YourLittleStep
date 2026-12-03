@@ -57,13 +57,14 @@ def _rot(theta_deg: float) -> np.ndarray:
     return np.array([[math.cos(t), -math.sin(t)], [math.sin(t), math.cos(t)]])
 
 
-def rectilinear(mask: np.ndarray, origin: np.ndarray, theta: float, cell: float = GRID_M) -> np.ndarray | None:
+def rectilinear(mask: np.ndarray, origin: np.ndarray, theta: float, cell: float = GRID_M,
+                eps_px: float = 5.0, min_edge: float = MIN_EDGE_M) -> np.ndarray | None:
     """Maska (w układzie obróconym o −theta) → wielokąt o krawędziach poziomych/pionowych (w świecie)."""
     cs, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     if not cs:
         return None
     c = max(cs, key=cv2.contourArea)[:, 0, :].astype(float)
-    c = cv2.approxPolyDP(c.astype(np.float32).reshape(-1, 1, 2), 5.0, True)[:, 0, :].astype(float)
+    c = cv2.approxPolyDP(c.astype(np.float32).reshape(-1, 1, 2), eps_px, True)[:, 0, :].astype(float)
     if len(c) < 3:
         return None
     # każdą krawędź przyciągamy do osi; scalamy kolejne o tej samej orientacji
@@ -98,7 +99,7 @@ def rectilinear(mask: np.ndarray, origin: np.ndarray, theta: float, cell: float 
         # usuń najkrótszy ząbek
         if len(out) > 4:
             k = int(np.argmin([s[2] for s in out]))
-            if out[k][2] < MIN_EDGE_M:
+            if out[k][2] < min_edge:
                 out.pop(k)
                 changed = True
         segs = out

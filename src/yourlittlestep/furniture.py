@@ -218,6 +218,145 @@ def heightfield_mesh(height: np.ndarray, lo: np.ndarray) -> tuple[np.ndarray, np
     return verts[used], remap[tris].astype(np.uint32)
 
 
+# ---------- bryły: mapa wysokości → czyste prostopadłościany / wielokąty prostokątne wzdłuż ścian ----------
+BLOCK_MIN_M2 = 0.04
+FILL_RECT = 0.72  # wypełnienie prostokąta otaczającego, od którego bryła = prostopadłościan
+TIER_GAP_M = 0.25  # różnica wysokości dzieląca bryłę na dwa poziomy (np. łóżko + zagłówek, biurko + szafka)
+FINE = 0.025  # siatka konturu (m)
+
+
+def _tiers(h: np.ndarray) -> float | None:
+    """Próg wysokości dzielący komórki na dwa poziomy (największa przerwa ≥ TIER_GAP_M), albo None.
+    Dolny poziom ≥ 20% komórek, górny ≥ 6 komórek i ≥ 4% (wąskie: zagłówek, nadstawka)."""
+    hs = np.sort(h)
+    n = len(hs)
+    if n < 12:
+        return None
+    k0, k1 = int(0.2 * n) - 1, n - max(6, int(0.04 * n)) - 1
+    if k1 <= k0:
+        return None
+    gaps = hs[k0 + 1:k1 + 2] - hs[k0:k1 + 1]
+    k = int(np.argmax(gaps))
+    if gaps[k] < TIER_GAP_M:
+        return None
+    return float(hs[k0 + k] + gaps[k] / 2)
+
+
+def _footprint(cells_xy: np.ndarray, theta_deg: float) -> np.ndarray | None:
+    """Środki komórek (świat) → wielokąt o krawędziach wzdłuż ścian (prostokąt, gdy wypełnia ≥ FILL_RECT)."""
+    from yourlittlestep.layout import _rot, rectilinear
+
+    q = cells_xy @ _rot(-theta_deg).T  # układ obrócony: osie = kierunki ścian
+    origin = q.min(0) - VOX
+    size = np.ceil((q.max(0) + VOX - origin) / FINE).astype(int) + 2
+    m = np.zeros((size[1], size[0]), np.uint8)
+    r = int(math.ceil(VOX / 2 / FINE))
+    for x, y in np.round((q - origin) / FINE).astype(int):
+        m[max(y - r, 0):y + r, max(x - r, 0):x + r] = 1
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+    m = ndimage.binary_fill_holes(m).astype(np.uint8)
+    ys, xs = np.nonzero(m)
+    if not len(xs):
+        return None
+    x0, x1, y0, y1 = xs.min(), xs.max() + 1, ys.min(), ys.max() + 1
+    fill = m.sum() / max((x1 - x0) * (y1 - y0), 1)
+    if fill >= FILL_RECT:
+        rect = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], float) * FINE + origin
+        return rect @ _rot(theta_deg).T
+    P = rectilinear(m, origin, theta_deg, cell=FINE, eps_px=2.0, min_edge=0.12)
+    if P is None or Polygon(P).area < 0.5 * m.sum() * FINE * FINE:
+        rect = np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], float) * FINE + origin
+        return rect @ _rot(theta_deg).T
+    return P
+
+
+def furniture_blocks(height: np.ndarray, lo: np.ndarray, theta_deg: float) -> list[dict]:
+    """Mapa wysokości → bryły {polygon (świat, CCW), z0, z1}. Wysokość = 75. percentyl (odporna na szum)."""
+    from shapely.geometry.polygon import orient
+
+    nx, ny = height.shape
+    gx = lo[0] + (np.arange(nx) + 0.5) * VOX
+    gy = lo[1] + (np.arange(ny) + 0.5) * VOX
+    lab, n = ndimage.label(height > 0.08, structure=np.ones((3, 3)))
+    out = []
+    for i in range(1, n + 1):
+        m = lab == i
+        if m.sum() * VOX * VOX < BLOCK_MIN_M2:
+            continue
+        h = height[m]
+        t = _tiers(h)
+        groups = [(m, 0.0, h if t is None else h[h <= t])]
+        if t is not None:
+            up = ndimage.binary_opening(m & (height > t), structure=np.ones((2, 2)))
+            if up.sum() * VOX * VOX >= BLOCK_MIN_M2:
+                groups.append((up, None, height[up]))
+        z_low = None
+        for mm, z0, hh in groups:
+            if not len(hh):
+                continue
+            ii, jj = np.nonzero(mm)
+            P = _footprint(np.stack([gx[ii], gy[jj]], 1), theta_deg)
+            if P is None:
+                continue
+            z1 = float(np.percentile(hh, 75))
+            if z0 is None:  # górny poziom stoi na dolnym
+                z0 = z_low if z_low is not None else 0.0
+                if z1 <= z0 + 0.05:
+                    continue
+            else:
+                z_low = z1
+            poly = orient(Polygon(P).buffer(0), 1.0)
+            if poly.is_empty or poly.area < BLOCK_MIN_M2:
+                continue
+            if poly.geom_type != "Polygon":
+                poly = max(poly.geoms, key=lambda g: g.area)
+            out.append({"polygon": np.asarray(poly.exterior.coords)[:-1], "z0": round(z0, 3), "z1": round(z1, 3)})
+    return out
+
+
+def blocks_mesh(blocks: list[dict]) -> tuple[np.ndarray, np.ndarray]:
+    """Bryły → siatka: wierzch (triangulacja z ograniczeniami) + ściany boczne; bez dna. CCW na zewnątrz."""
+    V, T = [], []
+    for b in blocks:
+        P, z0, z1 = np.asarray(b["polygon"], float), b["z0"], b["z1"]
+        poly = Polygon(P)
+        base = sum(len(v) for v in V)
+        tri = shapely.constrained_delaunay_triangles(poly)
+        top = []
+        for g in tri.geoms:
+            c = np.asarray(g.exterior.coords)[:3]
+            if (c[1, 0] - c[0, 0]) * (c[2, 1] - c[0, 1]) - (c[1, 1] - c[0, 1]) * (c[2, 0] - c[0, 0]) < 0:
+                c = c[::-1]
+            top.append(c)
+        k = base
+        vs = []
+        for c in top:
+            vs += [[x, y, z1] for x, y in c]
+            T.append([k, k + 1, k + 2])
+            k += 3
+        n = len(P)
+        for a in range(n):
+            p, q = P[a], P[(a + 1) % n]
+            vs += [[p[0], p[1], z0], [q[0], q[1], z0], [q[0], q[1], z1], [p[0], p[1], z1]]
+            T += [[k, k + 1, k + 2], [k, k + 2, k + 3]]
+            k += 4
+        V.append(np.asarray(vs, float))
+    if not V:
+        return np.zeros((0, 3), np.float32), np.zeros((0, 3), np.uint32)
+    return np.vstack(V).astype(np.float32), np.asarray(T, np.uint32)
+
+
+def blocks_height(blocks: list[dict], shape: tuple, lo: np.ndarray) -> np.ndarray:
+    """Bryły → mapa wysokości (do map głębi kamer, spójnie z tym, co widać)."""
+    hgt = np.zeros(shape, np.float32)
+    for b in blocks:
+        pts = np.round((np.asarray(b["polygon"]) - lo[:2]) / VOX - 0.5).astype(np.int32)[:, ::-1]  # (j=y, i=x)
+        m = np.zeros(shape, np.uint8)
+        cv2.fillPoly(m, [pts], 1)
+        hgt = np.where(m > 0, np.maximum(hgt, b["z1"]), hgt)
+    return hgt
+
+
 def write_mesh(path: Path, verts: np.ndarray, tris: np.ndarray) -> None:
     with open(path, "wb") as f:
         f.write(struct.pack("<ii", len(verts), tris.size))
@@ -301,15 +440,19 @@ def build_furniture(work: Path, poses: dict, layout: dict, duplicates: dict, rep
         if hm is None:
             continue
         height, lo = hm
-        heights.append((height, lo))
-        v, t = heightfield_mesh(height, lo)
+        blocks = furniture_blocks(height, lo, float(layout.get("manhattan_deg", 0.0)))
+        if not blocks:
+            continue
+        heights.append((blocks_height(blocks, height.shape, lo), lo))
+        v, t = blocks_mesh(blocks)
         if len(t) == 0:
             continue
         p = out_dir / f"mesh_{r['id']}.bin"
         write_mesh(p, v, t)
-        occ = height > 0
-        rooms_out[r["id"]] = {"mesh": str(p), "area_m2": round(float(occ.sum()) * VOX * VOX, 2),
-                              "max_h": round(float(height.max()), 2), "tex_cams": cams[:4]}
+        foot = shapely.union_all([Polygon(b["polygon"]) for b in blocks])
+        rooms_out[r["id"]] = {"mesh": str(p), "area_m2": round(float(foot.area), 2),
+                              "max_h": round(max(b["z1"] for b in blocks), 2), "tex_cams": cams[:4],
+                              "blocks": len(blocks), "mode": "blocks"}
     # mapy głębi kamer używanych do teksturowania (test zasłonięcia)
     depth = {}
     need = sorted({c for r in rooms_out.values() for c in r["tex_cams"]})

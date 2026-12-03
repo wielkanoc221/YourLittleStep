@@ -252,4 +252,5 @@ Obserwacje z podglądów 2000×1000:
 | 8 | 🟡 0.9.0 — automatyczny retusz: statyw z nadiru (LaMa) lub logo, rozmycie twarzy (YuNet); maski luster/okien przesunięte na później (mała wartość: SfM 24/24, głębia obcinana do ścian, okna na ścianach pożądane); CI zielone — 0.9.2 build 32 |
 | 9 | 🟡 0.10.0 — adnotacje: nazwy pokoi (zachowywane przy ponownym przetworzeniu), punkty informacyjne w 3D (karta z opisem), pomiary dwoma kliknięciami (podgląd na żywo), długości ścian na rzucie; CI zielone — 0.10.0 build 34 |
 | GPU | 🟡 0.11.0 — wybór NVIDIA/CPU (GPU wyszarzone bez karty), sieci na DirectML; 0.12.0 — gęste 3D na CUDA (opis w „Otwarte kwestie”), Pomoc → Diagnostyka GPU; czeka na test na maszynie z NVIDIA |
+| GPU-2 | 🟡 0.14.0 — test na Quadro M1200 (Release 1, 24 zdjęcia, ~9,5 h): MVS działa, ale pokrycie tylko ~5% pikseli/widok (gładkie powierzchnie) → strzępy; hybryda „Depth Anything dopasowana do MVS + TSDF” (eksperyment poza aplikacją) nie lepsza. Decyzja: CPU = czyste bryły wzdłuż ścian (standard); test rozdzielczości 1024 vs 2048 px rozstrzygnie dalsze gęste 3D; alternatywa: Gaussian Splatting (wymaga RTX 20xx+) |
 | 10–12 | ⏳ nie rozpoczęte |

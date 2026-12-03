@@ -119,3 +119,38 @@ def test_refs_subset_and_sources(scene):
     assert set(n.rsplit("_", 1)[0] for n in s2) == refs  # tylko widoki referencyjne
     assert all(len(x) <= 3 for x in s2.values())
     assert any(n.rsplit("_", 1)[0] not in refs for x in s2.values() for n in x)  # źródłem może być każda panorama
+
+
+def test_resolution_test_flow(tmp_path, monkeypatch):
+    """Test rozdzielczości: wybór pokoju/widoków, dwa przebiegi, pokrycie mebli (patch match zastąpiony analitycznym)."""
+    from PIL import Image
+
+    rng = np.random.default_rng(2)
+    paths, poses = {}, {}
+    for k, (x, y) in {"a": (0.8, 0.6), "b": (3.2, 0.6), "c": (3.2, 2.4), "d": (0.8, 2.4)}.items():
+        p = tmp_path / f"{k}.jpg"
+        Image.fromarray((rng.random((128, 256, 3)) * 255).astype(np.uint8)).save(p)
+        paths[k], poses[k] = str(p), {"position": [x, y, 1.3], "rotation": np.eye(3).tolist()}
+    monkeypatch.setattr(D, "colmap_exe", lambda: tmp_path / "colmap.exe")
+
+    def fake_pm(exe, ws, n_views, report=None, log=None, tier="standard", size=None):
+        rec = (ws / "stereo" / "patch-match.cfg").read_text().split("\n")[0::2][:-1] or []
+        n = size
+        g = np.arange(n) + 0.5 - n / 2
+        u, v = np.meshgrid(g / (n / 2), g / (n / 2))
+        c = np.stack([u, v, np.ones_like(u)], -1).reshape(-1, 3)
+        vs = {x["name"]: x for x in D.view_cams(poses, list(poses))}
+        for name in rec:
+            vw = vs[name]
+            t, _ = cast(vw["C"], c @ vw["R"])
+            t[rng.random(len(t)) > (0.1 if n == 64 else 0.3)] = 0  # wyższa rozdzielczość → większe pokrycie
+            D.write_map(ws / "stereo" / "depth_maps" / f"{name}.geometric.bin", t.reshape(n, n))
+            if report:
+                report(1.0, "ok")
+
+    monkeypatch.setattr(D, "patch_match", fake_pm)
+    out = D.resolution_test(tmp_path / "w", poses, LAYOUT, {}, paths, 14, sizes=(64, 128))
+    assert out["room"] == "r1" and len(out["views"]) == 4 and all(v.endswith(("_4.jpg", "_5.jpg", "_6.jpg", "_7.jpg")) for v in out["views"])
+    a, b = out["sizes"]["64"], out["sizes"]["128"]
+    assert 0 < a["furniture"] < b["furniture"] and b["all"] > 2 * a["all"]
+    assert (tmp_path / "w" / "dense_test.json").exists()

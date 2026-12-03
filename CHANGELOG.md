@@ -4,6 +4,14 @@ Format: `MAJOR.MINOR.PATCH`. Nowy krok planu → MINOR, poprawka → PATCH. Każ
 numer buildu z CI i skrót commita (np. `0.8.0 (build 142, a1b2c3d)`), widoczne w *Pomoc → O programie*.
 Wersje do 0.7.1 nadane wstecz (tagi w git wskazują odpowiednie commity).
 
+## 0.14.0 — 2026-12-03
+- Meble w trybie uniwersalnym (CPU): **czyste bryły wzdłuż ścian** zamiast „falbanek” z mapy wysokości —
+  prostopadłościany (lub wielokąty o kątach prostych), wysokość odporna na szum, dwa poziomy tam, gdzie mebel
+  je ma (np. łóżko + zagłówek, biurko + nadstawka). Mapy zasłonięć liczone z tych samych brył.
+- *Przetwarzanie → Test gęstego 3D: rozdzielczość…* (karta NVIDIA): 1 pokój, 4 widoki, patch match w 1024
+  i 2048 px; wynik = odsetek pikseli z głębią na meblach i czas. Rozstrzyga, czy gęste 3D w wyższej
+  rozdzielczości ma sens na danym sprzęcie i zdjęciach.
+
 ## 0.13.0 — 2026-12-03
 - Gęste 3D: **progi jakości** w oknie *Przetwórz* — Automatycznie / Szybka / Standardowa / Wysoka.
   Automatycznie wg karty: ≤4 GB lub starsza architektura → Szybka, do 10 GB → Standardowa, więcej → Wysoka.

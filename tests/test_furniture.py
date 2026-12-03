@@ -55,3 +55,46 @@ def test_bed_detected_lamp_rejected_and_mesh():
     dm = camera_depth(cams[0], R, walls, 2.6, [(height, lo)])
     assert dm.shape == (128, 256) and np.isfinite(dm).all() and dm.min() > 0.05
     assert math.isfinite(float(dm.mean()))
+
+
+def test_blocks_clean_rectangles_and_tiers():
+    """Zaszumiona mapa wysokości obróconego łóżka z zagłówkiem → 2 czyste bryły wzdłuż ścian, siatka na zewnątrz."""
+    import math
+
+    import numpy as np
+    from shapely.geometry import Polygon
+
+    from yourlittlestep.furniture import VOX, blocks_height, blocks_mesh, furniture_blocks
+
+    th = 20.0
+    t = math.radians(th)
+    R = np.array([[math.cos(t), -math.sin(t)], [math.sin(t), math.cos(t)]])
+    lo = np.array([0.0, 0.0, 0.0])
+    n = 80
+    g = (np.arange(n) + 0.5) * VOX
+    X, Y = np.meshgrid(g, g, indexing="ij")
+    q = np.stack([X - 2, Y - 2], -1) @ R  # układ łóżka
+    rng = np.random.default_rng(0)
+    bed = (np.abs(q[..., 0]) < 0.8) & (np.abs(q[..., 1]) < 1.0)
+    head = bed & (q[..., 1] > 0.85)
+    h = np.where(bed, 0.5, 0.0) + np.where(head, 0.5, 0.0)
+    h = np.where(bed, h + rng.normal(0, 0.03, h.shape), 0).astype(np.float32)
+    blocks = furniture_blocks(h, lo, th)
+    assert len(blocks) == 2
+    low, high = sorted(blocks, key=lambda b: b["z1"])
+    assert abs(low["z1"] - 0.52) < 0.06 and abs(high["z1"] - 1.0) < 0.08 and high["z0"] == low["z1"]
+    P = Polygon(low["polygon"])
+    assert abs(P.area - 1.6 * 2.0) < 0.35 and len(low["polygon"]) == 4  # prostokąt
+    e = np.diff(np.r_[low["polygon"], low["polygon"][:1]], axis=0)
+    ang = np.degrees(np.arctan2(e[:, 1], e[:, 0])) % 90
+    assert np.all(np.minimum(abs(ang - th), 90 - abs(ang - th)) < 1.0)  # krawędzie wzdłuż ścian
+    for b in blocks:
+        V, T = blocks_mesh([b])
+        fn = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
+        c = V[T].mean(1)
+        ctr = np.asarray(Polygon(b["polygon"]).centroid.coords[0])
+        side = np.abs(fn[:, 2]) < 1e-6
+        assert np.all(fn[~side][:, 2] > 0)  # wierzch do góry
+        assert np.all(np.sum(fn[side][:, :2] * (c[side][:, :2] - ctr), 1) > 0)  # boki na zewnątrz
+    hb = blocks_height(blocks, h.shape, lo)
+    assert abs((hb > 0).sum() * VOX * VOX - 3.2) < 0.4

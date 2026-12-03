@@ -171,9 +171,73 @@ class MainWindow(QMainWindow):
         self.act_process = self._act(r, "&Przetwórz (pozycje zdjęć)", self.start_processing, "F5")
         self.act_cancel = self._act(r, "&Anuluj", self.cancel_processing, "Esc")
         self.act_cancel.setEnabled(False)
+        r.addSeparator()
+        self._act(r, "Test gęstego 3D: rozdzielczość…", self.start_dense_test)
         h_menu = self.menuBar().addMenu("Pomo&c")
         self._act(h_menu, "&Diagnostyka GPU…", self.show_gpu_diag)
         self._act(h_menu, "&O programie", self.show_about)
+
+    def start_dense_test(self):
+        """Diagnostyka: 1 pokój, 4 widoki, patch match w 1024 i 2048 px → pokrycie mebli punktami."""
+        import threading
+
+        from yourlittlestep import dense
+
+        ok, why = dense.available()
+        if not ok:
+            QMessageBox.information(self, "Test gęstego 3D", f"Niedostępny: {why}")
+            return
+        if not self.project.layout or getattr(self, "_dense_test", None):
+            QMessageBox.information(self, "Test gęstego 3D", "Najpierw przetwórz projekt (F5)." if not self.project.layout
+                                    else "Test już trwa.")
+            return
+        if QMessageBox.question(self, "Test gęstego 3D",
+                                "Porównam, ile punktów na meblach daje MVS przy 1024 i 2048 px (1 pokój, 4 widoki).\n"
+                                "Na słabszej karcie może to potrwać ok. 1–2 h. Program można w tym czasie używać.\n\nZacząć?") \
+                != QMessageBox.Yes:
+            return
+        poses = {s.id: s.pose for s in self.project.scenes if s.pose}
+        paths = dict(self.project.sfm_inputs())
+        dups = (self.project.tour or {}).get("duplicates") or {}
+        work = cache_root() / "dense_test" / time.strftime("%Y%m%d_%H%M%S")
+        work.mkdir(parents=True, exist_ok=True)
+        state = self._dense_test = {"msg": "Test gęstego 3D: start", "res": None, "err": None, "work": work}
+
+        def run():
+            try:
+                state["res"] = dense.resolution_test(work, poses, self.project.layout, dups, paths,
+                                                     self.project.equipment.nadir_cap_deg,
+                                                     lambda f, m="": state.update(msg=f"Test gęstego 3D · {f * 100:.0f}% · {m}"))
+            except Exception as e:  # noqa: BLE001
+                state["err"] = str(e)
+
+        threading.Thread(target=run, daemon=True).start()
+        self._dense_timer = QTimer(self)
+        self._dense_timer.timeout.connect(self._dense_test_tick)
+        self._dense_timer.start(1000)
+
+    def _dense_test_tick(self):
+        st = self._dense_test
+        if st["res"] is None and st["err"] is None:
+            self.statusBar().showMessage(st["msg"])
+            return
+        self._dense_timer.stop()
+        self._dense_test = None
+        self.statusBar().clearMessage()
+        if st["err"]:
+            QMessageBox.warning(self, "Test gęstego 3D", f"Nie powiódł się: {st['err'][:600]}")
+            return
+        r = st["res"]
+        rows = [f"{n} px: na meblach {v['furniture'] * 100:.1f}% pikseli, ogółem {v['all'] * 100:.1f}%, czas {v['seconds'] // 60} min"
+                for n, v in r["sizes"].items()]
+        a, b = (r["sizes"].get(k, {}).get("furniture", 0) for k in ("1024", "2048"))
+        verdict = (f"2048 px daje {b / a:.1f}× więcej punktów na meblach." if a > 0 else "")
+        box = QMessageBox(QMessageBox.Information, "Test gęstego 3D — wynik",
+                          "\n".join(rows) + ("\n\n" + verdict if verdict else ""), parent=self)
+        import json
+
+        box.setDetailedText(json.dumps(r, ensure_ascii=False, indent=1) + f"\n\nFolder: {st['work']}")
+        box.exec()
 
     def show_gpu_diag(self):
         import json
